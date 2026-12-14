@@ -1,11 +1,11 @@
 import importlib.util
 
-from microcode.mock_model import MockModelAdapter
-from microcode.repl import apply_local_command
-from microcode.session import SessionStore
-from microcode.tooling import ToolContext, ToolRegistry, WriteDecision
+from microcode.model.mock import MockModelAdapter
+from microcode.app.repl import apply_local_command
+from microcode.session.store import SessionStore
+from microcode.tools.registry import ToolContext, ToolRegistry, WriteDecision
 from microcode.tools import create_default_tool_registry
-from microcode.turn_tape import TurnTape
+from microcode.agent.tape import TurnTape
 
 
 def test_revise_write_saves_edited_text(tmp_path) -> None:

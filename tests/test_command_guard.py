@@ -1,5 +1,5 @@
-from microcode.command_guard import refuse_command, split_command_line
-from microcode.tooling import ToolContext
+from microcode.workspace.guard import refuse_command, split_command_line
+from microcode.tools.registry import ToolContext
 from microcode.tools import create_default_tool_registry
 
 

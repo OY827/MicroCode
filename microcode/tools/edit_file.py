@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from microcode.file_edit import apply_file_change, load_text_file
-from microcode.tooling import ToolDefinition, ToolResult
-from microcode.workspace import resolve_tool_path
+from microcode.workspace.edit import apply_file_change, load_text_file
+from langchain_core.tools import tool
+from langgraph.prebuilt import ToolRuntime
+
+from microcode.tools.registry import ToolResult, call_tool, fields
+from microcode.workspace.paths import resolve_tool_path
 
 
 def _validate(input_data: dict) -> dict:
@@ -51,24 +54,25 @@ def _run(input_data: dict, context) -> ToolResult:
     return apply_file_change(context, input_data["path"], next_content)
 
 
-edit_file_tool = ToolDefinition(
-    name="edit_file",
-    description=(
-        "Replace a unique substring in a UTF-8 text file. "
-        "Fails if the search text is missing or occurs more than once unless replace_all is true."
-    ),
-    input_schema={
-        "type": "object",
-        "properties": {
-            "path": {"type": "string"},
-            "search": {"type": "string"},
-            "replace": {"type": "string"},
-            "old": {"type": "string"},
-            "new": {"type": "string"},
-            "replace_all": {"type": "boolean"},
-        },
-        "required": ["path"],
-    },
-    validator=_validate,
-    run=_run,
-)
+@tool
+def edit_file(
+    path: str,
+    runtime: ToolRuntime,
+    search: str | None = None,
+    replace: str | None = None,
+    old: str | None = None,
+    new: str | None = None,
+    replace_all: bool = False,
+) -> str:
+    """Replace a unique substring in a UTF-8 text file. Fails if the search text is missing or occurs more than once unless replace_all is true."""
+
+    return call_tool(
+        "edit_file",
+        fields(path=path, search=search, replace=replace, old=old, new=new, replace_all=replace_all),
+        _validate,
+        _run,
+        runtime.context,
+    )
+
+
+edit_file_tool = edit_file

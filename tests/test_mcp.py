@@ -2,9 +2,9 @@ import json
 import sys
 from pathlib import Path
 
-from microcode.mcp import connect_mcp, load_mcp_servers
-from microcode.repl import handle_local_command
-from microcode.tooling import ToolContext
+from microcode.workspace.mcp import connect_mcp, load_mcp_servers
+from microcode.app.repl import handle_local_command
+from microcode.tools.registry import ToolContext
 
 
 FAKE_SERVER = Path(__file__).resolve().parent / "fake_mcp_server.py"

@@ -1,8 +1,8 @@
 from pathlib import Path
 
-from microcode.repl import run_user_turn
-from microcode.session import SessionStore, summarize_session
-from microcode.tooling import ToolDefinition, ToolRegistry, ToolResult
+from microcode.app.repl import run_user_turn
+from microcode.session.store import SessionStore, summarize_session
+from microcode.tools.registry import ToolDefinition, ToolRegistry, ToolResult
 from microcode.types import AgentStep, ChatMessage
 
 
@@ -40,6 +40,38 @@ def test_save_and_load_roundtrip(tmp_path: Path) -> None:
     assert loaded.id == session.id
     assert loaded.messages[0]["content"] == "sys"
     assert (tmp_path / ".microcode" / "sessions" / f"{session.id}.json").is_file()
+
+
+def test_same_second_creates_get_unique_ids(tmp_path: Path, monkeypatch) -> None:
+    # _new_id has second precision; a collision must not merge two sessions.
+    monkeypatch.setattr("microcode.session.store._new_id", lambda: "20261202-090107")
+    store = SessionStore(tmp_path)
+    first = store.create(str(tmp_path))
+    store.save(first)
+    second = store.create(str(tmp_path))
+    store.save(second)
+    assert first.id != second.id
+    assert store.load(first.id).id == first.id
+    assert store.load(second.id).id == second.id
+
+
+def test_delete_removes_the_file_and_repairs_latest(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    first = store.create(str(tmp_path), [{"role": "user", "content": "one"}])
+    store.save(first)
+    second = store.create(str(tmp_path), [{"role": "user", "content": "two"}])
+    store.save(second)
+    assert store.latest_id() == second.id
+
+    assert store.delete(second.id) is True
+    assert not (tmp_path / ".microcode" / "sessions" / f"{second.id}.json").exists()
+    assert store.latest_id() == first.id
+    assert store.load().id == first.id
+
+    assert store.delete(first.id) is True
+    assert store.latest_id() is None
+    assert store.delete(first.id) is False
+    assert store.delete("../escape") is False
 
 
 def test_load_missing_session_raises(tmp_path: Path) -> None:

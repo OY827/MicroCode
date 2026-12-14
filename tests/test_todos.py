@@ -1,8 +1,8 @@
 from pathlib import Path
 
-from microcode.repl import run_repl, run_user_turn
-from microcode.todos import TodoItem, TodoStore
-from microcode.tooling import ToolContext
+from microcode.app.repl import run_repl, run_user_turn
+from microcode.session.todos import TodoItem, TodoStore
+from microcode.tools.registry import ToolContext
 from microcode.tools import create_default_tool_registry
 from microcode.types import AgentStep, ChatMessage
 

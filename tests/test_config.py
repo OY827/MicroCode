@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-from microcode.config import load_dotenv, load_model_config
+from microcode.model.config import load_dotenv, load_model_config
 
 
 def test_load_dotenv_sets_missing_keys(tmp_path: Path, monkeypatch) -> None:
@@ -54,7 +54,7 @@ def test_load_model_config_reads_microcode_vars(monkeypatch) -> None:
 
 
 def test_resolve_protocol_from_deepseek_anthropic_url() -> None:
-    from microcode.config import ModelConfig, resolve_protocol
+    from microcode.model.config import ModelConfig, resolve_protocol
 
     config = ModelConfig(
         api_key="x",

@@ -1,9 +1,9 @@
 import time
 from pathlib import Path
 
-from microcode.jobs import JobStore
-from microcode.repl import run_repl
-from microcode.tooling import ToolContext
+from microcode.session.jobs import JobStore
+from microcode.app.repl import run_repl
+from microcode.tools.registry import ToolContext
 from microcode.tools import create_default_tool_registry
 from microcode.types import AgentStep, ChatMessage
 

@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from microcode.repl import run_user_turn
-from microcode.tooling import ToolContext
+from microcode.app.repl import run_user_turn
+from microcode.tools.registry import ToolContext
 from microcode.tools import create_default_tool_registry
 from microcode.tools.ask_user import NO_USER_MESSAGE
 from microcode.types import AgentStep, ChatMessage

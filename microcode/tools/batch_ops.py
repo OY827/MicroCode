@@ -4,9 +4,12 @@ import os
 import shutil
 from pathlib import Path
 
-from microcode.file_edit import PROTECTED_NAMES
-from microcode.tooling import ToolDefinition, ToolResult
-from microcode.workspace import relative_workspace_path, resolve_tool_path, workspace_root
+from microcode.workspace.edit import PROTECTED_NAMES
+from langchain_core.tools import tool
+from langgraph.prebuilt import ToolRuntime
+
+from microcode.tools.registry import ToolResult, call_tool
+from microcode.workspace.paths import relative_workspace_path, resolve_tool_path, workspace_root
 
 MAX_SNAPSHOT_FILES = 400
 
@@ -233,56 +236,45 @@ def _run_delete(input_data: dict, context) -> ToolResult:
     return ToolResult(ok=True, output=f"Deleted {kind} {rel}")
 
 
-batch_copy_tool = ToolDefinition(
-    name="batch_copy",
-    description=(
-        "Copy a file or directory inside the workspace. Destination directories must not already exist. "
-        "Do not use run_command for cp."
-    ),
-    input_schema={
-        "type": "object",
-        "properties": {
-            "source": {"type": "string"},
-            "destination": {"type": "string"},
-        },
-        "required": ["source", "destination"],
-    },
-    validator=_validate_pair,
-    run=_run_copy,
-)
+@tool
+def batch_copy(source: str, destination: str, runtime: ToolRuntime) -> str:
+    """Copy a file or directory inside the workspace. Destination directories must not already exist. Do not use run_command for cp."""
 
-batch_move_tool = ToolDefinition(
-    name="batch_move",
-    description=(
-        "Move or rename a file or directory inside the workspace. Fails if the destination exists. "
-        "Do not use run_command for mv."
-    ),
-    input_schema={
-        "type": "object",
-        "properties": {
-            "source": {"type": "string"},
-            "destination": {"type": "string"},
-        },
-        "required": ["source", "destination"],
-    },
-    validator=_validate_pair,
-    run=_run_move,
-)
+    return call_tool(
+        "batch_copy",
+        {"source": source, "destination": destination},
+        _validate_pair,
+        _run_copy,
+        runtime.context,
+    )
 
-batch_delete_tool = ToolDefinition(
-    name="batch_delete",
-    description=(
-        "Delete a file, or a directory when recursive=true, inside the workspace. "
-        "Do not use run_command for rm."
-    ),
-    input_schema={
-        "type": "object",
-        "properties": {
-            "path": {"type": "string"},
-            "recursive": {"type": "boolean"},
-        },
-        "required": ["path"],
-    },
-    validator=_validate_delete,
-    run=_run_delete,
-)
+
+@tool
+def batch_move(source: str, destination: str, runtime: ToolRuntime) -> str:
+    """Move or rename a file or directory inside the workspace. Fails if the destination exists. Do not use run_command for mv."""
+
+    return call_tool(
+        "batch_move",
+        {"source": source, "destination": destination},
+        _validate_pair,
+        _run_move,
+        runtime.context,
+    )
+
+
+@tool
+def batch_delete(path: str, runtime: ToolRuntime, recursive: bool = False) -> str:
+    """Delete a file, or a directory when recursive=true, inside the workspace. Do not use run_command for rm."""
+
+    return call_tool(
+        "batch_delete",
+        {"path": path, "recursive": recursive},
+        _validate_delete,
+        _run_delete,
+        runtime.context,
+    )
+
+
+batch_copy_tool = batch_copy
+batch_move_tool = batch_move
+batch_delete_tool = batch_delete

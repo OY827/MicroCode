@@ -3,9 +3,12 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 
-from microcode.tooling import ToolDefinition, ToolResult
+from langchain_core.tools import tool
+from langgraph.prebuilt import ToolRuntime
+
+from microcode.tools.registry import ToolResult, call_tool
 from microcode.tools.code_nav import iter_python_files
-from microcode.workspace import relative_workspace_path, resolve_tool_path
+from microcode.workspace.paths import relative_workspace_path, resolve_tool_path
 
 CHECK_KINDS = ("all", "imports", "excepts", "complexity")
 LONG_FUNCTION_LINES = 50
@@ -155,19 +158,11 @@ def _run(input_data: dict, context) -> ToolResult:
     return ToolResult(ok=True, output="\n".join(header + rows))
 
 
-code_review_tool = ToolDefinition(
-    name="code_review",
-    description=(
-        "Static Python review: unused imports, bare/empty except, and functions longer than "
-        f"{LONG_FUNCTION_LINES} lines. Does not run tests. Use test_runner to verify behavior."
-    ),
-    input_schema={
-        "type": "object",
-        "properties": {
-            "path": {"type": "string"},
-            "checks": {"type": "string", "enum": list(CHECK_KINDS)},
-        },
-    },
-    validator=_validate,
-    run=_run,
-)
+@tool
+def code_review(runtime: ToolRuntime, path: str = ".", checks: str = "all") -> str:
+    """Static Python review: unused imports, bare or empty except, and long functions. Does not run tests. Use test_runner to verify behavior."""
+
+    return call_tool("code_review", {"path": path, "checks": checks}, _validate, _run, runtime.context)
+
+
+code_review_tool = code_review

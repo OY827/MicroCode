@@ -1,7 +1,10 @@
 from __future__ import annotations
 
-from microcode.todos import STATUSES, TodoItem, TodoStore
-from microcode.tooling import ToolDefinition, ToolResult
+from microcode.session.todos import STATUSES, TodoItem, TodoStore
+from langchain_core.tools import tool
+from langgraph.prebuilt import ToolRuntime
+
+from microcode.tools.registry import ToolResult, call_tool
 
 
 def _validate(input_data: dict) -> dict:
@@ -32,33 +35,11 @@ def _run(input_data: dict, context) -> ToolResult:
     return ToolResult(ok=True, output=store.replace(input_data["todos"]))
 
 
-todo_write_tool = ToolDefinition(
-    name="todo_write",
-    description=(
-        "Replace the in-memory task list for this session. Use it for multi-step work. "
-        "Pass the complete list each time. Each item needs content and optional status "
-        "(pending, in_progress, completed)."
-    ),
-    input_schema={
-        "type": "object",
-        "properties": {
-            "todos": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "content": {"type": "string"},
-                        "status": {
-                            "type": "string",
-                            "enum": ["pending", "in_progress", "completed"],
-                        },
-                    },
-                    "required": ["content"],
-                },
-            },
-        },
-        "required": ["todos"],
-    },
-    validator=_validate,
-    run=_run,
-)
+@tool
+def todo_write(todos: list[dict], runtime: ToolRuntime) -> str:
+    """Replace the in-memory task list for this session. Use it for multi-step work. Pass the complete list each time. Each item needs content and optional status (pending, in_progress, completed)."""
+
+    return call_tool("todo_write", {"todos": todos}, _validate, _run, runtime.context)
+
+
+todo_write_tool = todo_write

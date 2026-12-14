@@ -1,0 +1,298 @@
+import json
+import socket
+import urllib.request
+
+import pytest
+
+pytest.importorskip("fastapi")
+
+from fastapi.testclient import TestClient
+
+from microcode.server import turns
+from microcode.server.app import create_app
+from microcode.tui.commands import SLASH_COMMANDS
+
+
+def _block_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("network access")
+
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+
+
+def _parse_sse(text: str) -> list[dict]:
+    events: list[dict] = []
+    name = None
+    data: list[str] = []
+    for line in text.splitlines():
+        if line.startswith("event:"):
+            name = line.split(":", 1)[1].strip()
+        elif line.startswith("data:"):
+            data.append(line.split(":", 1)[1].strip())
+        elif line == "" and name is not None:
+            events.append({"event": name, "data": json.loads("\n".join(data))})
+            name = None
+            data = []
+    return events
+
+
+def _open_session(client: TestClient) -> str:
+    created = client.post("/api/sessions")
+    assert created.status_code == 201
+    return created.json()["id"]
+
+
+def _finish_turn(client: TestClient, session_id: str, turn_id: str) -> list[dict]:
+    with client.stream("GET", f"/api/sessions/{session_id}/turns/{turn_id}/events") as response:
+        assert response.status_code == 200
+        body = "".join(response.iter_text())
+    return _parse_sse(body)
+
+
+def _run_text(client: TestClient, session_id: str, text: str) -> list[dict]:
+    started = client.post(f"/api/sessions/{session_id}/turns", json={"text": text})
+    assert started.status_code == 202
+    return _finish_turn(client, session_id, started.json()["turn_id"])
+
+
+def _tokens(events: list[dict]) -> str:
+    return "".join(item["data"].get("text", "") for item in events if item["event"] == "token")
+
+
+def _wait_for_pending(app, turn_id: str) -> None:
+    import time
+
+    turn = app.state.turns[turn_id]
+    for _ in range(500):
+        if turn.pending is not None or turn.finished.is_set():
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"turn {turn_id} never asked for a decision")
+
+
+class _NoCallModel:
+    def next(self, _messages, on_text_delta=None):
+        raise AssertionError("model must not be called for slash commands")
+
+
+def _forbid_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(turns, "_model_for", lambda *_args: _NoCallModel())
+
+
+def test_commands_endpoint_matches_slash_commands(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    client = TestClient(create_app(str(tmp_path), mock=True))
+
+    response = client.get("/api/commands")
+
+    assert response.status_code == 200
+    commands = response.json()["commands"]
+    assert {item["name"] for item in commands} == {command.name for command in SLASH_COMMANDS}
+    assert all(item["hint"] and item["usage"] for item in commands)
+
+
+def test_status_readiness_compact_run_without_model(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    _forbid_model(monkeypatch)
+    client = TestClient(create_app(str(tmp_path), mock=True))
+    session_id = _open_session(client)
+
+    status = _run_text(client, session_id, "/status")
+    assert str(tmp_path) in _tokens(status)
+    assert status[-1]["event"] == "done"
+    assert status[-1]["data"]["reload"] is False
+
+    readiness = _run_text(client, session_id, "/readiness")
+    assert _tokens(readiness)
+    assert readiness[-1]["event"] == "done"
+
+    compact = _run_text(client, session_id, "/compact")
+    assert _tokens(compact)
+    assert compact[-1]["event"] == "done"
+    # /compact always returns a messages list, so the browser refreshes history
+    # while keeping the summary token (keep_events).
+    assert compact[-1]["data"]["reload"] is True
+    assert compact[-1]["data"]["keep_events"] is True
+
+    # Pure local commands do not touch the saved history.
+    stored = json.loads(
+        (tmp_path / ".microcode" / "sessions" / f"{session_id}.json").read_text(encoding="utf-8")
+    )
+    assert stored["messages"] == []
+
+
+def test_unknown_slash_returns_400_with_command_name(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    _forbid_model(monkeypatch)
+    client = TestClient(create_app(str(tmp_path), mock=True))
+    session_id = _open_session(client)
+
+    rejected = client.post(f"/api/sessions/{session_id}/turns", json={"text": "/nosuchthing arg"})
+
+    assert rejected.status_code == 400
+    assert "/nosuchthing" in rejected.text
+
+
+def test_shortcut_ls_runs_without_model(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    _forbid_model(monkeypatch)
+    (tmp_path / "hello.txt").write_text("hi", encoding="utf-8")
+    client = TestClient(create_app(str(tmp_path), mock=True))
+    session_id = _open_session(client)
+
+    events = _run_text(client, session_id, "/ls")
+
+    names = [item["event"] for item in events]
+    assert names.index("tool_start") < names.index("tool_result") < names.index("done")
+    assert events[names.index("tool_start")]["data"]["name"] == "list_files"
+    result = events[names.index("tool_result")]["data"]
+    assert result["is_error"] is False
+    assert "hello.txt" in result["output"]
+    assert events[-1]["data"]["reload"] is False
+
+
+def test_compact_keep_events_when_history_changes(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    _forbid_model(monkeypatch)
+    client = TestClient(create_app(str(tmp_path), mock=True))
+    session_id = _open_session(client)
+    path = tmp_path / ".microcode" / "sessions" / f"{session_id}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["messages"] = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "hi"},
+        {
+            "role": "assistant_tool_call",
+            "toolUseId": "1",
+            "toolName": "read_file",
+            "input": {"path": "a.py"},
+        },
+        {
+            "role": "tool_result",
+            "toolUseId": "1",
+            "toolName": "read_file",
+            "content": "x" * 8000,
+            "isError": False,
+        },
+        {"role": "assistant", "content": "done"},
+    ]
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    events = _run_text(client, session_id, "/compact")
+    done = events[-1]["data"]
+    assert done["reload"] is True
+    assert done["keep_events"] is True
+    assert _tokens(events)
+
+
+def test_mcp_lists_configured_servers_without_connecting(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    _forbid_model(monkeypatch)
+    config = tmp_path / ".microcode"
+    config.mkdir(parents=True)
+    (config / "mcp.json").write_text(
+        json.dumps({"mcpServers": {"demo": {"command": "echo", "args": ["hi"]}}}),
+        encoding="utf-8",
+    )
+    client = TestClient(create_app(str(tmp_path), mock=True))
+    session_id = _open_session(client)
+
+    events = _run_text(client, session_id, "/mcp")
+    text = _tokens(events)
+    assert "demo" in text
+    assert "configured" in text
+    assert "echo" in text
+
+
+def test_permissions_and_todos_commands_use_app_stores(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    _forbid_model(monkeypatch)
+    client = TestClient(create_app(str(tmp_path), mock=True))
+    session_id = _open_session(client)
+
+    permissions = _run_text(client, session_id, "/permissions")
+    assert permissions[-1]["event"] == "done"
+    assert "No permission store." not in _tokens(permissions)
+
+    todos = _run_text(client, session_id, "/todos")
+    assert todos[-1]["event"] == "done"
+    assert "No todo list." not in _tokens(todos)
+
+    jobs = _run_text(client, session_id, "/jobs")
+    assert jobs[-1]["event"] == "done"
+    assert "No job list." not in _tokens(jobs)
+
+
+def test_write_approval_then_undo_and_redo(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    _forbid_model(monkeypatch)
+    app = create_app(str(tmp_path), mock=True)
+    client = TestClient(app)
+    session_id = _open_session(client)
+
+    started = client.post(
+        f"/api/sessions/{session_id}/turns",
+        json={"text": "/write notes.md::phase five"},
+    )
+    assert started.status_code == 202
+    turn_id = started.json()["turn_id"]
+    _wait_for_pending(app, turn_id)
+    decided = client.post(
+        f"/api/sessions/{session_id}/turns/{turn_id}/decision",
+        json={"decision": "yes"},
+    )
+    assert decided.status_code == 200
+    _finish_turn(client, session_id, turn_id)
+    assert (tmp_path / "notes.md").read_text(encoding="utf-8") == "phase five"
+
+    undone = _run_text(client, session_id, "/undo")
+    assert not (tmp_path / "notes.md").exists()
+    assert undone[-1]["event"] == "done"
+
+    redone = _run_text(client, session_id, "/redo")
+    assert (tmp_path / "notes.md").read_text(encoding="utf-8") == "phase five"
+    assert redone[-1]["event"] == "done"
+
+
+def test_changes_list_counts_lines_and_hand_edit_updates_them(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    _forbid_model(monkeypatch)
+    app = create_app(str(tmp_path), mock=True)
+    client = TestClient(app)
+    session_id = _open_session(client)
+    started = client.post(
+        f"/api/sessions/{session_id}/turns",
+        json={"text": "/write notes.md::one\ntwo"},
+    )
+    turn_id = started.json()["turn_id"]
+    _wait_for_pending(app, turn_id)
+    assert client.post(
+        f"/api/sessions/{session_id}/turns/{turn_id}/decision",
+        json={"decision": "yes"},
+    ).status_code == 200
+    _finish_turn(client, session_id, turn_id)
+
+    listed = client.get(f"/api/sessions/{session_id}/changes")
+    assert listed.status_code == 200
+    assert listed.json()["files"] == [{"path": "notes.md", "added": 2, "removed": 0}]
+
+    opened = client.get(f"/api/sessions/{session_id}/file", params={"path": "notes.md"})
+    assert opened.status_code == 200
+    assert opened.json()["content"] == "one\ntwo"
+
+    saved = client.put(
+        f"/api/sessions/{session_id}/file",
+        json={"path": "notes.md", "content": "one"},
+    )
+    assert saved.status_code == 200
+    assert (tmp_path / "notes.md").read_text(encoding="utf-8") == "one"
+    again = client.get(f"/api/sessions/{session_id}/changes")
+    assert again.json()["files"] == [{"path": "notes.md", "added": 1, "removed": 0}]
+
+    escaped = client.put(
+        f"/api/sessions/{session_id}/file",
+        json={"path": "../escape.txt", "content": "no"},
+    )
+    assert escaped.status_code == 400
+    assert not (tmp_path.parent / "escape.txt").exists()

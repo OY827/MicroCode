@@ -1,10 +1,16 @@
-from microcode.vector_memory import (
+import time
+
+import pytest
+
+from microcode.memory.vector import (
     DenseVectorStore,
     SparseVectorStore,
     _load_minilm_encoder,
     classify_content,
+    default_dense_encoder,
     parse_notes,
     reciprocal_rank_fusion,
+    reset_default_dense_encoder,
     tokenize,
 )
 
@@ -78,6 +84,62 @@ def test_dense_store_disabled_without_encoder() -> None:
 def test_dense_load_respects_disable_env(monkeypatch) -> None:
     monkeypatch.setenv("MICROCODE_DENSE_MEMORY", "0")
     assert _load_minilm_encoder() is None
+
+
+def test_dense_load_times_out_and_degrades(monkeypatch) -> None:
+    st = pytest.importorskip("sentence_transformers")
+
+    class SlowTransformer:
+        def __init__(self, *args, **kwargs) -> None:
+            time.sleep(1)
+            raise RuntimeError("network blocked")
+
+    monkeypatch.setattr(st, "SentenceTransformer", SlowTransformer)
+    monkeypatch.setenv("MICROCODE_DENSE_MEMORY", "1")
+    monkeypatch.setenv("MICROCODE_DENSE_LOAD_TIMEOUT", "0.2")
+    start = time.monotonic()
+    assert _load_minilm_encoder() is None
+    assert time.monotonic() - start < 1
+
+
+def test_dense_load_succeeds_within_timeout(monkeypatch) -> None:
+    st = pytest.importorskip("sentence_transformers")
+
+    class FakeTransformer:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def encode(self, text, show_progress_bar=False):
+            return [0.5, 0.5]
+
+    monkeypatch.setattr(st, "SentenceTransformer", FakeTransformer)
+    monkeypatch.setenv("MICROCODE_DENSE_MEMORY", "1")
+    monkeypatch.setenv("MICROCODE_DENSE_LOAD_TIMEOUT", "5")
+    encoder = _load_minilm_encoder()
+    assert encoder is not None
+    assert encoder("anything") == [0.5, 0.5]
+
+
+def test_dense_load_backfills_cache_after_late_success(monkeypatch) -> None:
+    st = pytest.importorskip("sentence_transformers")
+
+    class SlowTransformer:
+        def __init__(self, *args, **kwargs) -> None:
+            time.sleep(0.4)
+
+        def encode(self, text, show_progress_bar=False):
+            return [1.0]
+
+    monkeypatch.setattr(st, "SentenceTransformer", SlowTransformer)
+    monkeypatch.setenv("MICROCODE_DENSE_MEMORY", "1")
+    monkeypatch.setenv("MICROCODE_DENSE_LOAD_TIMEOUT", "0.1")
+    reset_default_dense_encoder()
+    try:
+        assert default_dense_encoder() is None
+        time.sleep(0.8)
+        assert default_dense_encoder() is not None
+    finally:
+        reset_default_dense_encoder()
 
 
 def test_dense_ranks_semantic_match_without_shared_words() -> None:

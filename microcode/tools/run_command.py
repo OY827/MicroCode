@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import subprocess
 
-from microcode.command_guard import argv_for, refuse_command
-from microcode.jobs import format_command_output, jobs_from
-from microcode.tooling import ToolDefinition, ToolResult
-from microcode.workspace import resolve_tool_path
+from microcode.workspace.guard import argv_for, refuse_command
+from microcode.session.jobs import format_command_output, jobs_from
+from langchain_core.tools import tool
+from langgraph.prebuilt import ToolRuntime
+
+from microcode.tools.registry import ToolResult, call_tool, fields
+from microcode.workspace.paths import resolve_tool_path
 
 DEFAULT_TIMEOUT = 30
 MAX_TIMEOUT = 120
@@ -91,25 +94,23 @@ def _run(input_data: dict, context) -> ToolResult:
     return ToolResult(ok=completed.returncode == 0, output=output)
 
 
-run_command_tool = ToolDefinition(
-    name="run_command",
-    description=(
-        "Run one program in the workspace (no system shell, no pipes or &&). "
-        "Use this to run tests or scripts after editing files. Default timeout is 30 seconds. "
-        "Set background=true to start the command and return a job id immediately; "
-        "collect output later with await_job. "
-        "Destructive git/disk commands are refused."
-    ),
-    input_schema={
-        "type": "object",
-        "properties": {
-            "command": {"type": "string"},
-            "cwd": {"type": "string"},
-            "timeout": {"type": "number"},
-            "background": {"type": "boolean"},
-        },
-        "required": ["command"],
-    },
-    validator=_validate,
-    run=_run,
-)
+@tool
+def run_command(
+    command: str,
+    runtime: ToolRuntime,
+    cwd: str | None = None,
+    timeout: int = DEFAULT_TIMEOUT,
+    background: bool = False,
+) -> str:
+    """Run one program in the workspace (no system shell, no pipes or &&). Use this to run tests or scripts after editing files. Default timeout is 30 seconds. Set background=true to start the command and return a job id immediately; collect output later with await_job. Destructive git/disk commands are refused."""
+
+    return call_tool(
+        "run_command",
+        fields(command=command, cwd=cwd, timeout=timeout, background=background),
+        _validate,
+        _run,
+        runtime.context,
+    )
+
+
+run_command_tool = run_command

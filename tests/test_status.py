@@ -1,12 +1,12 @@
 from pathlib import Path
 
-from microcode.memory import ProjectMemory
-from microcode.mock_model import MockModelAdapter
-from microcode.permissions import PermissionStore
-from microcode.session import SessionStore
-from microcode.status import format_status
+from microcode.memory.store import ProjectMemory
+from microcode.model.mock import MockModelAdapter
+from microcode.session.permissions import PermissionStore
+from microcode.session.store import SessionStore
+from microcode.app.status import format_status
 from microcode.types import AgentStep
-from microcode.usage import UsageLedger
+from microcode.model.usage import UsageLedger
 
 
 def test_status_lists_live_chat_facts(tmp_path: Path) -> None:

@@ -1,0 +1,393 @@
+"""Run one user turn on a background thread and keep an SSE log."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+
+from microcode.app.main import SYSTEM_PROMPT
+from microcode.app.repl import apply_local_command, handle_local_command, run_user_turn
+from microcode.app.shortcuts import execute_tool_shortcut, parse_tool_shortcut
+from microcode.model.mock import MockModelAdapter
+from microcode.session.store import Session, SessionStore
+from microcode.tools import create_default_tool_registry
+
+SSE_TEXT_LIMIT = 32 * 1024
+# Finished turns stay this long so a disconnected client can still drain the
+# event log; then start_turn sweeps them out of app.state.turns.
+FINISHED_TURN_TTL = 300.0
+
+
+def clip_text(text: str, limit: int = SSE_TEXT_LIMIT) -> str:
+    """Shorten one SSE field. The session file keeps the full tool output."""
+
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "\n...[truncated]"
+
+
+def format_sse(name: str, payload: dict) -> str:
+    body = json.dumps(payload, ensure_ascii=False, default=str)
+    return f"event: {name}\ndata: {body}\n\n"
+
+
+@dataclass
+class Turn:
+    id: str
+    session_id: str
+    events: list[tuple[str, dict]] = field(default_factory=list)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    finished: threading.Event = field(default_factory=threading.Event)
+    decision_event: threading.Event = field(default_factory=threading.Event)
+    decision: object = "no"
+    pending: dict | None = None
+    path_error: str | None = None
+    finished_at: float | None = None
+    # Model turns rewrite the history, so the browser reloads it on done.
+    # Slash commands only add ephemeral output; reloading would erase it.
+    reload_messages: bool = True
+    # Local commands that also mutate history (/compact, /init, /memory add)
+    # emit a summary token that is not stored in messages. Keep the event log
+    # so that summary stays visible after the message list is refreshed.
+    keep_events: bool = False
+
+    def emit(self, name: str, payload: dict) -> None:
+        with self.lock:
+            self.events.append((name, payload))
+
+    def wait_for_decision(self, name: str, payload: dict) -> object:
+        """Block this turn until POST /decision or POST /cancel wakes it."""
+
+        with self.lock:
+            self.decision = "no"
+            self.pending = {"name": name, **payload}
+            self.decision_event.clear()
+        self.emit(name, payload)
+        self.decision_event.wait()
+        return self.decision
+
+    def deliver(self, decision: object) -> bool:
+        """Wake the waiting turn. False means this turn is not waiting."""
+
+        with self.lock:
+            if self.pending is None:
+                return False
+            self.decision = decision
+            self.pending = None
+            self.decision_event.set()
+            return True
+
+    def cancel(self) -> bool:
+        """Resolve a pending prompt as a rejection. False means not waiting."""
+
+        if not self.deliver({"decision": "cancel"}):
+            return False
+        self.emit("cancelled", {"turn_id": self.id})
+        return True
+
+    def public(self) -> dict:
+        """State a reconnected browser needs to re-attach to this turn."""
+
+        with self.lock:
+            pending = dict(self.pending) if self.pending is not None else None
+        return {"id": self.id, "pending": pending}
+
+
+def sweep_finished_turns(turns: dict, ttl: float = FINISHED_TURN_TTL) -> None:
+    """Drop turns that ended more than ttl seconds ago. Call under turn_lock."""
+
+    now = time.monotonic()
+    stale = [
+        key
+        for key, turn in turns.items()
+        if turn.finished.is_set()
+        and turn.finished_at is not None
+        and now - turn.finished_at > ttl
+    ]
+    for key in stale:
+        del turns[key]
+
+
+def start_turn(app, session: Session, text: str) -> Turn | None:
+    """Start a turn, or return None when this session already has one running."""
+
+    turn = Turn(id=uuid.uuid4().hex, session_id=session.id)
+    with app.state.turn_lock:
+        sweep_finished_turns(app.state.turns)
+        if session.id in app.state.active_turns:
+            return None
+        app.state.turns[turn.id] = turn
+        app.state.active_turns[session.id] = turn.id
+    threading.Thread(
+        target=_run_turn,
+        args=(app, session, text, turn),
+        name=f"microcode-turn-{turn.id}",
+        daemon=True,
+    ).start()
+    return turn
+
+
+def unknown_slash_command(text: str) -> str | None:
+    """Command name when a slash line matches neither local commands nor shortcuts."""
+
+    stripped = text.strip()
+    if not stripped.startswith("/"):
+        return None
+    name = stripped.split(None, 1)[0].lower()
+    if name == "/collapse":
+        return None
+    if handle_local_command(stripped) is not None:
+        return None
+    if parse_tool_shortcut(stripped) is not None:
+        return None
+    return name
+
+
+def _run_turn(app, session: Session, text: str, turn: Turn) -> None:
+    message_count = 0
+    try:
+        tools = create_default_tool_registry()
+        local_count = _run_local(app, session, text, turn, tools)
+        if local_count is not None:
+            message_count = local_count
+        else:
+            message_count = _run_model_turn(app, session, text, turn, tools)
+    except Exception as error:  # noqa: BLE001
+        turn.emit("error", {"error": type(error).__name__})
+    finally:
+        with app.state.turn_lock:
+            if app.state.active_turns.get(session.id) == turn.id:
+                del app.state.active_turns[session.id]
+        turn.finished_at = time.monotonic()
+        turn.emit(
+            "done",
+            {
+                "turn_id": turn.id,
+                "message_count": message_count,
+                "reload": turn.reload_messages,
+                "keep_events": turn.keep_events,
+            },
+        )
+        turn.finished.set()
+
+
+def _run_model_turn(app, session: Session, text: str, turn: Turn, tools) -> int:
+    model = _model_for(app, tools, session)
+    messages = run_user_turn(
+        model=model,
+        tools=tools,
+        messages=list(session.messages),
+        user_text=text,
+        cwd=app.state.cwd,
+        on_tool_start=lambda name, tool_input: turn.emit(
+            "tool_start",
+            {"name": name, "input": tool_input},
+        ),
+        on_tool_result=lambda name, output, is_error: _tool_result(
+            turn,
+            name,
+            str(output),
+            bool(is_error),
+        ),
+        on_text_delta=lambda chunk: turn.emit("token", {"text": clip_text(str(chunk))}),
+        on_assistant_message=lambda content: turn.emit(
+            "token",
+            {"text": clip_text(str(content))},
+        ),
+        on_approve=lambda summary: _approve_answer(
+            turn.wait_for_decision(
+                "approval_required",
+                {"summary": clip_text(str(summary))},
+            )
+        ),
+        on_revise_write=lambda path, proposed, preview: _revise(
+            turn,
+            str(path),
+            str(proposed),
+            str(preview),
+        ),
+        on_ask_user=lambda question: _ask_answer(
+            turn.wait_for_decision(
+                "ask_required",
+                {"question": clip_text(str(question))},
+            )
+        ),
+        session=session,
+        store=SessionStore(app.state.cwd),
+        system_prompt=SYSTEM_PROMPT,
+        turn_id=turn.id,
+        memory=app.state.memory,
+        permissions=app.state.permissions,
+        todos=app.state.todos,
+        jobs=app.state.jobs,
+    )
+    return len(messages)
+
+
+def _run_local(app, session: Session, text: str, turn: Turn, tools) -> int | None:
+    """Run a slash command without the model. Returns the message count when handled."""
+
+    stripped = text.strip()
+    if stripped.lower() == "/collapse":
+        turn.reload_messages = False
+        turn.emit("token", {"text": "Nothing to collapse in the web view."})
+        return len(session.messages)
+    local = apply_local_command(
+        stripped,
+        model=_model_for(app, tools, session),
+        tools=tools,
+        messages=list(session.messages),
+        cwd=app.state.cwd,
+        session=session,
+        store=SessionStore(app.state.cwd),
+        memory=app.state.memory,
+        system_prompt=SYSTEM_PROMPT,
+        mcp_status=app.state.mcp_status,
+        permissions=app.state.permissions,
+        todos=app.state.todos,
+        jobs=app.state.jobs,
+    )
+    if local.handled:
+        # /model <name> returns a switched adapter; keep it for later turns.
+        if local.model is not None:
+            app.state.model_overrides[session.id] = local.model
+        turn.reload_messages = local.messages is not None
+        # Summary tokens for history-mutating locals are not persisted.
+        turn.keep_events = local.messages is not None and bool(local.output)
+        if local.output:
+            turn.emit("token", {"text": clip_text(local.output)})
+        return len(session.messages)
+    shortcut = parse_tool_shortcut(stripped)
+    if isinstance(shortcut, str):
+        turn.reload_messages = False
+        turn.emit("error", {"error": shortcut})
+        return len(session.messages)
+    if shortcut is not None:
+        turn.reload_messages = False
+        turn.emit("tool_start", {"name": shortcut.tool_name, "input": shortcut.input_data})
+        result = execute_tool_shortcut(
+            shortcut,
+            tools=tools,
+            cwd=app.state.cwd,
+            on_approve=lambda summary: _approve_answer(
+                turn.wait_for_decision(
+                    "approval_required",
+                    {"summary": clip_text(str(summary))},
+                )
+            ),
+            on_revise_write=lambda path, proposed, preview: _revise(
+                turn,
+                str(path),
+                str(proposed),
+                str(preview),
+            ),
+            session=session,
+            store=SessionStore(app.state.cwd),
+            permissions=app.state.permissions,
+            jobs=app.state.jobs,
+        )
+        _tool_result(turn, shortcut.tool_name, str(result.output), not result.ok)
+        return len(session.messages)
+    return None
+
+
+def _model_for(app, tools, session: Session):
+    override = app.state.model_overrides.get(session.id)
+    if override is not None:
+        return override
+    if app.state.mock:
+        return MockModelAdapter()
+    from microcode.model.config import load_model_config
+    from microcode.model.factory import create_model_adapter
+
+    return create_model_adapter(load_model_config(), tools, stream=True)
+
+
+def _tool_result(turn: Turn, name: str, output: str, is_error: bool) -> None:
+    if is_error and "Path escapes workspace" in output:
+        turn.path_error = output.splitlines()[0] if output else "Path escapes workspace"
+    turn.emit(
+        "tool_result",
+        {
+            "name": name,
+            "output": clip_text(output),
+            "is_error": is_error,
+        },
+    )
+
+
+def _ask_answer(decision: object) -> str:
+    if isinstance(decision, dict):
+        if str(decision.get("decision", "")).strip().lower() == "cancel":
+            return "(user cancelled)"
+        return str(decision.get("answer", ""))
+    return str(decision or "")
+
+
+def _approve_answer(decision: object) -> object:
+    """Map the web payload to the CLI answer strings parse_decision understands.
+
+    Tools receive the raw callback return and run it through parse_decision,
+    which only knows "y"/"yes"/"allow"/"a"/"always". Handing it the POSTed
+    dict would stringify to something unmatched and deny every approval.
+    """
+
+    if isinstance(decision, dict):
+        action = str(decision.get("decision", "")).strip().lower()
+        if action in {"a", "always"}:
+            return "a"
+        if action in {"y", "yes", "allow"}:
+            return "y"
+        return "n"
+    return decision
+
+
+def _revise(turn: Turn, path: str, proposed: str, preview: str):
+    from microcode.tools.registry import WriteDecision
+
+    decision = turn.wait_for_decision(
+        "approval_required",
+        {
+            "kind": "write",
+            "path": path,
+            "proposed": clip_text(proposed),
+            "summary": clip_text(f"Write {path}?\n{preview}"),
+        },
+    )
+    if not isinstance(decision, dict):
+        return WriteDecision(allow=False)
+    action = str(decision.get("decision", "")).strip().lower()
+    if action in {"a", "always"}:
+        return WriteDecision(allow=True, remember=True)
+    if action in {"y", "yes", "allow"}:
+        return WriteDecision(allow=True)
+    if action == "edit":
+        content = decision.get("content")
+        if isinstance(content, str):
+            return WriteDecision(allow=True, content=content)
+        return WriteDecision(allow=False)
+    return WriteDecision(allow=False)
+
+
+async def iter_turn_events(turn: Turn) -> AsyncIterator[str]:
+    """Replay the log, then wait until the background thread finishes."""
+
+    cursor = 0
+    while True:
+        with turn.lock:
+            fresh = turn.events[cursor:]
+            cursor = len(turn.events)
+            finished = turn.finished.is_set()
+        for name, payload in fresh:
+            yield format_sse(name, payload)
+        if finished:
+            with turn.lock:
+                if cursor >= len(turn.events):
+                    break
+            continue
+        await asyncio.sleep(0.02)

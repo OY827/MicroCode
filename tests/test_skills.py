@@ -1,9 +1,9 @@
 from pathlib import Path
 
-from microcode.prompt import build_system_prompt
-from microcode.repl import run_repl
-from microcode.skills import discover_skills, format_skill_catalog, load_skill
-from microcode.tooling import ToolContext
+from microcode.agent.prompt import build_system_prompt
+from microcode.app.repl import run_repl
+from microcode.workspace.skills import discover_skills, format_skill_catalog, load_skill
+from microcode.tools.registry import ToolContext
 from microcode.tools import create_default_tool_registry
 from microcode.types import AgentStep, ChatMessage
 

@@ -1,6 +1,6 @@
-from microcode.config import FallbackConfig, ModelConfig
-from microcode.main import main
-from microcode.readiness import build_readiness_report
+from microcode.model.config import FallbackConfig, ModelConfig
+from microcode.app.main import main
+from microcode.app.readiness import build_readiness_report
 
 
 def _primary(**overrides) -> ModelConfig:
@@ -54,8 +54,8 @@ def test_warning_when_only_fallback_key() -> None:
 
 
 def test_cli_readiness_json_exits_before_session(monkeypatch, capsys) -> None:
-    monkeypatch.setattr("microcode.config.load_dotenv", lambda path=None: None)
-    monkeypatch.setattr("microcode.main.load_dotenv", lambda: None)
+    monkeypatch.setattr("microcode.model.config.load_dotenv", lambda path=None: None)
+    monkeypatch.setattr("microcode.app.main.load_dotenv", lambda: None)
     monkeypatch.delenv("MICROCODE_API_KEY", raising=False)
     monkeypatch.delenv("MICROCODE_FALLBACK_API_KEY", raising=False)
     code = main(["--readiness-json"])

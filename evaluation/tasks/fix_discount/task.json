@@ -1,0 +1,4 @@
+{
+  "id": "fix_discount",
+  "prompt": "工作区里的 discount.py 有一个 discounted_total(prices, percent)。prices 是价格列表，percent 是折扣百分比（10 表示打九折，100 表示总价变为 0）。请只改这个函数，按百分比从总价中扣除折扣。"
+}

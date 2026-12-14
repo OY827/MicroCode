@@ -1,7 +1,7 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from microcode.tooling import ToolContext
+from microcode.tools.registry import ToolContext
 from microcode.tools import create_default_tool_registry
 from microcode.tools.web_fetch import url_is_allowed
 

@@ -1,8 +1,14 @@
 # MicroCode
 
-本地编码 Agent。模型每一步要么直接回答，要么调用工具，在当前仓库里读代码、改文件、跑命令。
+技术栈：Python / LangGraph / LangChain（Anthropic、OpenAI）/ MCP（stdio）/ 本地 JSON 记忆 / MiniLM
 
-运行时只依赖 Python 标准库。向量记忆是可选安装。
+用 LangGraph 编排编码任务，以模型节点和工具节点循环驱动：同一轮内可串联读文件、检索、改写和跑命令。只读工具并行执行，写操作保持串行。Sub-agent（explore / plan / general）在独立上下文执行，只把摘要交还父循环。停住的一轮记在 sqlite，下次从停住的节点继续。
+
+记忆按 user / project / local 分范围，并按冷热分层。检索用 all-MiniLM-L6-v2 向量、BM25 与 TF-IDF 融合，再由模型精排，只把与当前问题相关的笔记注入上下文。新开会话不带旧消息。
+
+超长上下文压缩旧工具结果，保留 system prompt 和最近一轮。写文件与跑命令默认审批，路径限制在工作区内。批准前可改正文再落盘，支持按轮撤销和回退检查点。
+
+默认全屏 TUI，单次执行和管道退回行式交互。每轮步骤记在本地日志，并可将当前会话导出为离线 pytest，重放工具调用和最终回答。
 
 ## 环境
 
@@ -15,13 +21,19 @@
 pip install -e ".[dev]"
 ```
 
+本地网页 UI（可选）：
+
+```powershell
+pip install -e ".[web]"
+```
+
 要启用本地向量记忆（`all-MiniLM-L6-v2`）：
 
 ```powershell
 pip install -e ".[embeddings]"
 ```
 
-没装这个额外依赖时，记忆检索只用 BM25 和 TF-IDF。
+没装这些额外依赖时：记忆检索只用 BM25 和 TF-IDF；`pytest` 仍可跑，网页相关测试在缺少 FastAPI 或未构建 `web/dist` 时自动跳过。
 
 ## 配置
 
@@ -60,19 +72,23 @@ microcode --readiness
 | `--resume [id]` | 恢复最近一次会话，或指定会话 id |
 | `--readiness` | 只检查本地配置，不调用模型 |
 
-会话里输入 `/help` 查看斜杠命令。
+会话里输入 `/help` 查看斜杠命令。工作区状态写在 `.microcode/` 下，这个目录已被 git 忽略。
 
-## 能力
+### 本地网页（可选）
 
-**Agent Loop。** 同一轮里可以连续读文件、检索、改写和跑命令。`explore` / `plan` 是只读 sub-agent，`general` 可以改工作区。子循环结束后，父对话只收到最后一段摘要。
+网页是另加的界面，不替换命令行。安装 `.[web]` 后：
 
-**工具。** 列目录、读文件、搜索、符号跳转、改文件、git、跑命令、跑测试、网页抓取和搜索。写文件和跑命令默认要你批准，路径限制在工作区内。批准前可以改掉模型给出的正文再落盘，之后可以用 `/undo`、`/redo`、`/rewind` 回退。
+```powershell
+microcode-web --cwd . --mock
+```
 
-**记忆。** 笔记按 `user` / `project` / `local` 分范围，并按 `working` / `short-term` / `long-term` / `archival` 分层。检索把 MiniLM 向量、BM25 和 TF-IDF 做 RRF 融合，再交给模型 Rerank，只把相关笔记注入 system prompt。新开会话不读旧消息。
+浏览器打开 `http://127.0.0.1:8765/`。会话仍写在同一份 `.microcode/sessions/`；关掉网页服务后可以用 `microcode --resume <id>` 接着聊。前端源码在 `web/`，构建产物由服务同端口托管：
 
-**记录。** 每轮步骤追加到 `.microcode/turns.jsonl`，不进入模型上下文。`/fixture` 把当前 session 导出成离线 pytest，重放 tool call 和最终回答。
-
-工作区状态写在 `.microcode/` 下，这个目录已被 git 忽略。
+```powershell
+cd web
+npm install
+npm run build
+```
 
 ## 测试
 

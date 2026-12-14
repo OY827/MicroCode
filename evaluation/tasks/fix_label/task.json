@@ -1,0 +1,4 @@
+{
+  "id": "fix_label",
+  "prompt": "工作区里的 labels.py 有一个 normalize_label(text)。请只改这个函数：去掉两端空白，把中间连续空白收成一个空格，再把字母转成小写。例如 '  A   B  ' 应得到 'a b'。"
+}

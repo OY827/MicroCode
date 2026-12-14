@@ -2,7 +2,7 @@ import os
 import time
 from pathlib import Path
 
-from microcode.compact import (
+from microcode.agent.compact import (
     COMPACT_HINT,
     COMPACT_PREFIX,
     RESULTS_DIR,
@@ -10,10 +10,10 @@ from microcode.compact import (
     compact_messages,
     context_chars,
 )
-from microcode.prompt import build_system_prompt
-from microcode.repl import run_repl, run_user_turn
-from microcode.session import SessionStore, summarize_session
-from microcode.tooling import ToolDefinition, ToolRegistry, ToolResult
+from microcode.agent.prompt import build_system_prompt
+from microcode.app.repl import run_repl, run_user_turn
+from microcode.session.store import SessionStore, summarize_session
+from microcode.tools.registry import ToolDefinition, ToolRegistry, ToolResult
 from microcode.types import AgentStep, ChatMessage
 
 

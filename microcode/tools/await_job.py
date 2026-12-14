@@ -1,7 +1,10 @@
 from __future__ import annotations
 
-from microcode.jobs import jobs_from
-from microcode.tooling import ToolDefinition, ToolResult
+from microcode.session.jobs import jobs_from
+from langchain_core.tools import tool
+from langgraph.prebuilt import ToolRuntime
+
+from microcode.tools.registry import ToolResult, call_tool, fields
 
 DEFAULT_WAIT = 120
 MAX_WAIT = 120
@@ -27,20 +30,22 @@ def _run(input_data: dict, context) -> ToolResult:
     return ToolResult(ok=job.returncode == 0, output=text)
 
 
-await_job_tool = ToolDefinition(
-    name="await_job",
-    description=(
-        "Wait for a background job started by run_command(background=true) and return "
-        "its stdout/stderr/exit code. Pass the job_id from the start result."
-    ),
-    input_schema={
-        "type": "object",
-        "properties": {
-            "job_id": {"type": "string"},
-            "timeout": {"type": "number"},
-        },
-        "required": ["job_id"],
-    },
-    validator=_validate,
-    run=_run,
-)
+@tool
+def await_job(
+    runtime: ToolRuntime,
+    job_id: str = "",
+    timeout: int = DEFAULT_WAIT,
+    id: str | None = None,
+) -> str:
+    """Wait for a background job started by run_command(background=true) and return its stdout/stderr/exit code. Pass the job_id from the start result."""
+
+    return call_tool(
+        "await_job",
+        fields(job_id=job_id or None, timeout=timeout, id=id),
+        _validate,
+        _run,
+        runtime.context,
+    )
+
+
+await_job_tool = await_job

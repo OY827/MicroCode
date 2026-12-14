@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from microcode.checkpoint import (
+from microcode.session.checkpoint import (
     WriteCheckpoint,
     format_checkpoints,
     preview_rewind,
@@ -8,8 +8,8 @@ from microcode.checkpoint import (
     rewind_writes,
     undo_last_writes,
 )
-from microcode.repl import run_repl, run_user_turn
-from microcode.session import SessionStore
+from microcode.app.repl import run_repl, run_user_turn
+from microcode.session.store import SessionStore
 from microcode.tools import create_default_tool_registry
 from microcode.types import AgentStep, ChatMessage
 

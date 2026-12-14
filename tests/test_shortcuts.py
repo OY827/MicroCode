@@ -1,10 +1,10 @@
 import subprocess
 from pathlib import Path
 
-from microcode.repl import handle_local_command, run_repl
-from microcode.session import SessionStore
-from microcode.shortcuts import parse_tool_shortcut
-from microcode.tooling import ToolContext
+from microcode.app.repl import handle_local_command, run_repl
+from microcode.session.store import SessionStore
+from microcode.app.shortcuts import parse_tool_shortcut
+from microcode.tools.registry import ToolContext
 from microcode.tools import create_default_tool_registry
 from microcode.types import AgentStep, ChatMessage
 

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from microcode.memory import (
+from microcode.memory.store import (
     ARCHIVE_SECONDS,
     MAX_SCOPE_ENTRIES,
     PROMOTE_AGE_SECONDS,
@@ -15,10 +15,10 @@ from microcode.memory import (
     apply_system_message,
     parse_memory_command,
 )
-from microcode.vector_memory import DenseVectorStore
-from microcode.repl import run_repl, run_user_turn
-from microcode.session import SessionStore
-from microcode.tooling import ToolDefinition, ToolRegistry, ToolResult
+from microcode.memory.vector import DenseVectorStore
+from microcode.app.repl import run_repl, run_user_turn
+from microcode.session.store import SessionStore
+from microcode.tools.registry import ToolDefinition, ToolRegistry, ToolResult
 from microcode.types import AgentStep, ChatMessage
 
 

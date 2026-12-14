@@ -1,0 +1,78 @@
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, sans-serif; background: #1e1e1e; color: #d4d4d4; }
+.app { display: flex; height: 100vh; }
+.tree-pane { width: 240px; flex: none; border-right: 1px solid #333; overflow: auto; background: #252526; }
+.pane-title { padding: 10px 12px 6px; font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; color: #888; }
+.tree-list { list-style: none; margin: 0; padding: 0 0 12px; }
+.tree-list button { display: block; width: 100%; background: none; border: none; color: #cccccc; text-align: left; padding: 3px 8px; cursor: pointer; font-size: 13px; white-space: nowrap; }
+.tree-list button:hover { background: #2a2d2e; }
+.tree-list .tree-file.active { background: #094771; color: #fff; }
+.tree-dir .chevron { display: inline-block; width: 14px; color: #888; }
+.editor-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; border-right: 1px solid #333; }
+.editor-pane textarea { flex: 1; width: 100%; min-height: 0; resize: none; background: #1e1e1e; color: #d4d4d4; border: none; padding: 12px 16px; font-family: ui-monospace, monospace; font-size: 13px; line-height: 1.5; }
+.editor-empty { flex: 1; display: flex; align-items: center; justify-content: center; color: #666; font-size: 13px; }
+.chat-pane { width: 420px; flex: none; display: flex; flex-direction: column; min-width: 0; }
+.session-bar { border-bottom: 1px solid #333; padding: 8px; max-height: 168px; overflow-y: auto; }
+.session-bar button { width: 100%; margin-bottom: 6px; text-align: left; background: #2d2d2d; border: 1px solid #444; color: #d4d4d4; padding: 6px 8px; cursor: pointer; }
+.session-bar button.active { background: #094771; border-color: #007acc; }
+.session-bar ul { list-style: none; margin: 0; padding: 0; }
+.session-bar li { display: flex; gap: 4px; margin-bottom: 6px; }
+.session-bar li button { margin-bottom: 0; }
+.session-bar li button:not(.session-delete) { flex: 1; width: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.session-bar li button.session-delete { flex: none; width: 28px; padding: 6px 0; text-align: center; color: #f48771; }
+.sidebar-notice { margin: 8px 0 0; color: #f48771; font-size: 12px; }
+.transcript { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; }
+.msg { margin-bottom: 14px; }
+.msg-role { font-size: 12px; color: #888; display: block; margin-bottom: 4px; }
+.msg pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 15px; line-height: 1.5; }
+.msg.user pre { color: #9cdcfe; }
+.msg.assistant pre { color: #d4d4d4; }
+.activity { margin: 2px 0 8px; }
+.activity > button { display: flex; align-items: baseline; gap: 6px; width: 100%; background: none; border: none; color: #6a6a6a; font-size: 12px; line-height: 1.4; padding: 2px 0; cursor: pointer; text-align: left; }
+.activity > button:hover { color: #9a9a9a; }
+.activity .phase { color: #8a8a8a; }
+.activity.pending .phase { color: #6a9955; }
+.activity.error .phase { color: #f48771; }
+.activity .summary { color: #5a5a5a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-body { margin: 2px 0 6px 16px; }
+.activity-body .step-name { font-size: 11px; color: #6a6a6a; }
+.activity-body pre { margin: 2px 0 8px; font-size: 11px; line-height: 1.35; color: #7a7a7a; white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow: auto; }
+.activity-body .error pre { color: #f48771; }
+.ev { padding: 2px 0; font-size: 12px; color: #6a6a6a; }
+.ev.token { color: #d4d4d4; font-size: 15px; line-height: 1.5; white-space: pre-wrap; }
+.ev.approval { color: #dcdcaa; }
+.ev.ask { color: #c586c0; }
+.ev.done { color: #6a9955; }
+.ev.cancelled { color: #dcdcaa; }
+.ev.error { color: #f48771; }
+.diff-bar { border-top: 1px solid #333; background: #252526; }
+.diff-toggle { display: flex; gap: 8px; width: 100%; background: none; border: none; color: #9a9a9a; font-size: 12px; padding: 6px 12px; cursor: pointer; text-align: left; }
+.diff-list { list-style: none; margin: 0; padding: 0 12px 8px; }
+.diff-list li { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+.diff-path { background: none; border: none; color: #9cdcfe; font-size: 12px; padding: 2px 0; cursor: pointer; text-align: left; }
+.diff-add { color: #6a9955; }
+.diff-del { color: #f48771; }
+.file-editor-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 12px; color: #9a9a9a; font-size: 12px; border-bottom: 1px solid #333; }
+.file-editor-head button { background: #0e639c; border: none; color: white; padding: 4px 10px; cursor: pointer; font-size: 12px; }
+.file-editor-head button.danger { background: #3a3a3a; }
+.file-editor-head button:disabled { background: #333; cursor: not-allowed; }
+.file-editor-head .row { display: flex; gap: 6px; }
+.composer-wrap { position: relative; }
+.completions { position: absolute; bottom: 100%; left: 8px; right: 8px; margin: 0 0 4px; padding: 4px; list-style: none; background: #252526; border: 1px solid #444; max-height: 240px; overflow-y: auto; z-index: 10; }
+.completions button { display: flex; gap: 10px; width: 100%; background: none; border: none; color: #d4d4d4; padding: 4px 8px; cursor: pointer; text-align: left; font-size: 13px; }
+.completions button.active, .completions button:hover { background: #37373d; }
+.completions code { color: #4ec9b0; }
+.completions span { color: #9d9d9d; }
+.composer { display: flex; gap: 8px; padding: 12px; border-top: 1px solid #333; }
+.composer input { flex: 1; background: #2d2d2d; border: 1px solid #444; color: #d4d4d4; padding: 8px; }
+.composer button { background: #0e639c; border: none; color: white; padding: 8px 16px; cursor: pointer; }
+.composer button:disabled { background: #333; cursor: not-allowed; }
+.decision-panel { padding: 16px; border-top: 1px solid #333; background: #252526; }
+.panel-title { font-weight: 600; margin-bottom: 8px; }
+.decision-panel pre { background: #1e1e1e; padding: 8px; overflow-x: auto; max-height: 160px; }
+.decision-panel .proposed { color: #ce9178; }
+.decision-panel .row { display: flex; gap: 8px; margin-top: 8px; }
+.decision-panel button { background: #0e639c; border: none; color: white; padding: 6px 12px; cursor: pointer; }
+.decision-panel button.danger { background: #a1260d; }
+.decision-panel input { width: 100%; background: #2d2d2d; border: 1px solid #444; color: #d4d4d4; padding: 8px; margin-top: 8px; }
+.decision-panel .edit-area { width: 100%; min-height: 160px; background: #1e1e1e; border: 1px solid #444; color: #ce9178; padding: 8px; font-family: monospace; resize: vertical; }

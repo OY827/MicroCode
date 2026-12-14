@@ -1,6 +1,6 @@
-from microcode.mock_model import MockModelAdapter
-from microcode.repl import apply_local_command
-from microcode.tooling import ToolRegistry
+from microcode.model.mock import MockModelAdapter
+from microcode.app.repl import apply_local_command
+from microcode.tools.registry import ToolRegistry
 from microcode.tui.app import should_use_tui, submit_line, transcript_from_messages
 from microcode.tui.chrome import render_banner, render_permission_prompt
 from microcode.tui.commands import matching_slash_commands

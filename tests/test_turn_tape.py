@@ -1,10 +1,10 @@
 import json
 
-from microcode.agent_loop import run_agent_turn
-from microcode.repl import apply_local_command
-from microcode.shortcuts import ToolShortcut, execute_tool_shortcut
-from microcode.tooling import ToolContext, ToolDefinition, ToolRegistry, ToolResult
-from microcode.turn_tape import TurnTape, format_tape, load_tape, tape_path
+from microcode.agent.loop import run_agent_turn
+from microcode.app.repl import apply_local_command
+from microcode.app.shortcuts import ToolShortcut, execute_tool_shortcut
+from microcode.tools.registry import ToolContext, ToolDefinition, ToolRegistry, ToolResult
+from microcode.agent.tape import TurnTape, format_tape, load_tape, tape_path, trace_report
 from microcode.types import AgentStep
 
 
@@ -61,8 +61,10 @@ def test_agent_turn_appends_model_and_tool_lines(tmp_path) -> None:
     assert rows[0]["decision"] == "tool_calls"
     assert rows[0]["calls"] == ["echo text=hi"]
     assert rows[0]["session"] == "sess-1"
+    assert isinstance(rows[0]["duration_ms"], int)
     assert rows[1]["tool"] == "echo"
     assert rows[1]["ok"] is True
+    assert isinstance(rows[1]["duration_ms"], int)
     assert rows[1]["output"] == "echo:hi"
     assert rows[2]["content"] == "done"
     rendered = format_tape(tmp_path)
@@ -93,7 +95,7 @@ def test_tape_command_shows_recent_lines(tmp_path) -> None:
     tape.record_user("first")
     tape.record_user("second")
     tape.record_user("third")
-    from microcode.mock_model import MockModelAdapter
+    from microcode.model.mock import MockModelAdapter
 
     shown = apply_local_command(
         "/tape 2",
@@ -133,7 +135,7 @@ def test_shortcut_appends_tool_line(tmp_path, monkeypatch) -> None:
 
 def test_disabled_env_skips_user_turn_tape(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("MICROCODE_TURN_TAPE", "0")
-    from microcode.repl import run_user_turn
+    from microcode.app.repl import run_user_turn
 
     run_user_turn(
         model=ScriptedModel([AgentStep(type="assistant", content="hi")]),
@@ -147,7 +149,7 @@ def test_disabled_env_skips_user_turn_tape(tmp_path, monkeypatch) -> None:
 
 def test_enabled_user_turn_writes_user_then_model(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("MICROCODE_TURN_TAPE", "1")
-    from microcode.repl import run_user_turn
+    from microcode.app.repl import run_user_turn
 
     run_user_turn(
         model=ScriptedModel([AgentStep(type="assistant", content="hi")]),
@@ -155,12 +157,49 @@ def test_enabled_user_turn_writes_user_then_model(tmp_path, monkeypatch) -> None
         messages=[{"role": "system", "content": "sys"}],
         user_text="hello\nthere",
         cwd=str(tmp_path),
+        turn_id="web-1",
     )
     rows = load_tape(tmp_path)
     assert [row["kind"] for row in rows] == ["user", "model"]
     assert rows[0]["text"] == "hello there"
+    assert rows[0]["turn"] == "web-1"
+    assert rows[1]["turn"] == "web-1"
+    assert isinstance(rows[1]["duration_ms"], int)
     line = tape_path(tmp_path).read_text(encoding="utf-8").splitlines()[0]
     json.loads(line)
+
+
+def test_trace_report_lists_slowest_steps_and_failed_tools() -> None:
+    text = trace_report(
+        [
+            {"kind": "model", "model": "m", "duration_ms": 10, "turn": "t1"},
+            {"kind": "tool", "tool": "read_file", "ok": True, "duration_ms": 50, "turn": "t1"},
+            {"kind": "wait", "reason": "approval", "duration_ms": 800, "turn": "t1"},
+            {"kind": "tool", "tool": "write_file", "ok": False, "output": "denied", "duration_ms": 5, "turn": "t1"},
+        ]
+    )
+    lines = text.splitlines()
+    assert lines[0] == "timed steps: 4"
+    assert lines[2] == "1. 800ms wait approval turn=t1"
+    assert lines[3] == "2. 50ms tool read_file [ok] turn=t1"
+    assert "- tool write_file [error] turn=t1  denied" in lines
+
+
+def test_approval_wait_uses_the_turn_id(tmp_path) -> None:
+    tape = TurnTape(tmp_path, session_id="s", turn_id="turn-1")
+    context = ToolContext(
+        cwd=str(tmp_path),
+        on_approve=lambda _summary: "n",
+        tape=tape,
+        permission_mode="ask",
+    )
+    assert context.approve("Write notes.txt?") is False
+    rows = load_tape(tmp_path)
+    assert rows[0]["kind"] == "wait"
+    assert rows[0]["reason"] == "approval"
+    assert rows[0]["turn"] == "turn-1"
+    assert isinstance(rows[0]["duration_ms"], int)
+    assert "wait approval" in format_tape(tmp_path)
 
 
 def test_subagent_marks_via(tmp_path) -> None:

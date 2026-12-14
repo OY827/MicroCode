@@ -1,10 +1,10 @@
 from pathlib import Path
 
-from microcode.memory import ProjectMemory
-from microcode.project_init import INIT_RELATIVE, load_init_markdown, run_init, scan_project
-from microcode.prompt import build_system_prompt
-from microcode.repl import handle_local_command, run_repl
-from microcode.tooling import ToolRegistry
+from microcode.memory.store import ProjectMemory
+from microcode.workspace.init import INIT_RELATIVE, load_init_markdown, run_init, scan_project
+from microcode.agent.prompt import build_system_prompt
+from microcode.app.repl import handle_local_command, run_repl
+from microcode.tools.registry import ToolRegistry
 from microcode.types import AgentStep, ChatMessage
 
 

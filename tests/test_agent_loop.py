@@ -1,5 +1,5 @@
-from microcode.agent_loop import INTERRUPTED_MESSAGE, run_agent_turn
-from microcode.tooling import ToolDefinition, ToolRegistry, ToolResult
+from microcode.agent.loop import INTERRUPTED_MESSAGE, run_agent_turn
+from microcode.tools.registry import ToolDefinition, ToolRegistry, ToolResult
 from microcode.types import AgentStep, ChatMessage
 
 

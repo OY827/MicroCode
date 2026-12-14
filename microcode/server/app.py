@@ -1,0 +1,367 @@
+"""HTTP surface for the local web UI."""
+
+from __future__ import annotations
+
+import os
+import threading
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from microcode.app.readiness import build_readiness_report
+from microcode.memory.store import ProjectMemory
+from microcode.server.sessions import open_session, public_session
+from microcode.server.turns import iter_turn_events, start_turn, unknown_slash_command
+from microcode.session.checkpoint import changed_files
+from microcode.session.graph_store import delete_graph_thread
+from microcode.session.jobs import JobStore
+from microcode.session.permissions import PermissionStore
+from microcode.session.store import SessionStore
+from microcode.session.todos import TodoStore
+from microcode.tui.commands import SLASH_COMMANDS
+from microcode.workspace.mcp import load_mcp_servers
+
+
+TREE_SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".microcode"}
+TREE_ENTRY_LIMIT = 500
+
+
+def _workspace_file(root: str, raw_path: str) -> Path | None:
+    """Resolve a relative workspace path. None when it would leave the root."""
+
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return None
+    target = Path(raw_path)
+    if target.is_absolute():
+        return None
+    try:
+        resolved = (Path(root) / target).resolve()
+        resolved.relative_to(Path(root))
+    except (OSError, ValueError):
+        return None
+    return resolved
+
+
+def _tree_directory(root: str, raw_path: str) -> Path | JSONResponse:
+    """One workspace directory. '.' is the root. A file or an escape is an error."""
+
+    text = raw_path.strip() if isinstance(raw_path, str) else ""
+    if text in {"", "."}:
+        return Path(root)
+    target = _workspace_file(root, text)
+    if target is None:
+        return JSONResponse(status_code=400, content={"error": f"Path escapes workspace: {raw_path}"})
+    if not target.exists():
+        return JSONResponse(status_code=404, content={"error": f"Path not found: {raw_path}"})
+    if not target.is_dir():
+        return JSONResponse(status_code=400, content={"error": f"Path is a file: {raw_path}"})
+    return target
+
+
+def _tree_entries(root: str, directory: Path) -> dict:
+    """One level of names. Heavy tool and VCS directories stay out of the browser tree."""
+
+    root_path = Path(root)
+    entries = []
+    truncated = False
+    children = sorted(directory.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower()))
+    for child in children:
+        if child.is_dir() and child.name in TREE_SKIP_DIRS:
+            continue
+        try:
+            child.resolve().relative_to(root_path)
+        except (OSError, ValueError):
+            continue
+        if len(entries) >= TREE_ENTRY_LIMIT:
+            truncated = True
+            break
+        entries.append(
+            {
+                "name": child.name,
+                "path": child.relative_to(root_path).as_posix(),
+                "type": "dir" if child.is_dir() else "file",
+            }
+        )
+    return {"entries": entries, "truncated": truncated}
+
+
+def _mcp_status(cwd: str) -> str:
+    """List configured servers without spawning them (web does not auto-connect)."""
+
+    servers = load_mcp_servers(cwd)
+    if not servers:
+        return "No MCP servers. Add .microcode/mcp.json"
+    lines = ["Configured MCP servers (not connected in web):"]
+    for name, config in servers.items():
+        command = str(config.get("command") or "")
+        state = "disabled" if config.get("enabled") is False else "configured"
+        lines.append(f"{name}  {state}  command={command}")
+    return "\n".join(lines)
+
+
+def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
+    """App bound to one workspace. A turn calls the model only after POST /turns."""
+
+    root = str(Path(cwd).resolve())
+    app = FastAPI(title="microcode-web")
+    app.state.cwd = root
+    app.state.mock = mock
+    app.state.turns = {}
+    app.state.active_turns = {}
+    app.state.turn_lock = threading.Lock()
+    # /model <name> switches are kept here, keyed by session id.
+    app.state.model_overrides = {}
+    # Shared with the CLI process shape: permissions persist on disk,
+    # todos/jobs/memory live for the life of this server process.
+    app.state.permissions = PermissionStore.load(root)
+    app.state.todos = TodoStore()
+    app.state.jobs = JobStore()
+    app.state.memory = ProjectMemory(root, home=root)
+    app.state.mcp_status = _mcp_status(root)
+
+    @app.get("/api/health")
+    def health() -> dict:
+        return {"service": "microcode-web", "pid": os.getpid(), "cwd": root}
+
+    @app.get("/api/readiness")
+    def readiness() -> dict:
+        return build_readiness_report().to_dict()
+
+    @app.get("/api/tree", response_model=None)
+    def workspace_tree(path: str = ".") -> dict | JSONResponse:
+        directory = _tree_directory(root, path)
+        if isinstance(directory, JSONResponse):
+            return directory
+        try:
+            listed = _tree_entries(root, directory)
+        except OSError as error:
+            return JSONResponse(status_code=400, content={"error": str(error)})
+        return {"path": "." if path.strip() in {"", "."} else path, **listed}
+
+    @app.get("/api/file", response_model=None)
+    def read_file(path: str) -> dict | JSONResponse:
+        target = _workspace_file(root, path)
+        if target is None:
+            return JSONResponse(status_code=400, content={"error": f"Path escapes workspace: {path}"})
+        if not target.is_file():
+            return JSONResponse(status_code=404, content={"error": f"File not found: {path}"})
+        return {"path": path, "content": target.read_text(encoding="utf-8", errors="replace")}
+
+    @app.put("/api/file", response_model=None)
+    def write_file(payload: dict) -> dict | JSONResponse:
+        if not isinstance(payload, dict) or not isinstance(payload.get("content"), str):
+            return JSONResponse(status_code=400, content={"error": "content is required"})
+        path = str(payload.get("path", ""))
+        target = _workspace_file(root, path)
+        if target is None:
+            return JSONResponse(status_code=400, content={"error": f"Path escapes workspace: {path}"})
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(payload["content"], encoding="utf-8")
+        return {"path": path, "saved": True}
+
+    @app.get("/api/commands")
+    def commands() -> dict:
+        """The browser fetches this instead of shipping its own command table."""
+
+        return {
+            "commands": [
+                {"name": command.name, "hint": command.hint, "usage": command.usage}
+                for command in SLASH_COMMANDS
+            ]
+        }
+
+    @app.post("/api/sessions", status_code=201)
+    def create_session() -> dict:
+        store = SessionStore(root)
+        session = store.create(root)
+        store.save(session)
+        return public_session(session, include_messages=True)
+
+    @app.get("/api/sessions")
+    def list_sessions() -> dict:
+        store = SessionStore(root)
+        return {
+            "sessions": [
+                public_session(session, include_messages=False)
+                for session in store.list_sessions()
+            ]
+        }
+
+    @app.get("/api/sessions/{session_id}", response_model=None)
+    def read_session(session_id: str) -> dict | JSONResponse:
+        session = open_session(SessionStore(root), session_id)
+        if session is None:
+            return JSONResponse(
+                status_code=404,
+                content={"error": f"Session not found: {session_id}"},
+            )
+        payload = public_session(session, include_messages=True)
+        # A browser that reloaded mid-turn uses this to re-attach to the wait.
+        with app.state.turn_lock:
+            turn_id = app.state.active_turns.get(session.id)
+            turn = app.state.turns.get(turn_id) if turn_id else None
+        if turn is not None:
+            payload["active_turn"] = turn.public()
+        return payload
+
+    @app.delete("/api/sessions/{session_id}", response_model=None)
+    def delete_session(session_id: str) -> dict | JSONResponse:
+        store = SessionStore(root)
+        if open_session(store, session_id) is None:
+            return JSONResponse(
+                status_code=404,
+                content={"error": f"Session not found: {session_id}"},
+            )
+        with app.state.turn_lock:
+            if session_id in app.state.active_turns:
+                return JSONResponse(
+                    status_code=409,
+                    content={"error": f"Turn already running for {session_id}"},
+                )
+            if not store.delete(session_id):
+                return JSONResponse(
+                    status_code=404,
+                    content={"error": f"Session not found: {session_id}"},
+                )
+            app.state.model_overrides.pop(session_id, None)
+        delete_graph_thread(root, session_id)
+        return {"deleted": session_id}
+
+    @app.post("/api/sessions/{session_id}/turns", status_code=202, response_model=None)
+    def post_turn(session_id: str, payload: dict) -> dict | JSONResponse:
+        text = payload.get("text") if isinstance(payload, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            return JSONResponse(status_code=400, content={"error": "text is required"})
+        unknown = unknown_slash_command(text)
+        if unknown is not None:
+            return JSONResponse(status_code=400, content={"error": f"Unknown command: {unknown}"})
+        session = open_session(SessionStore(root), session_id)
+        if session is None:
+            return JSONResponse(
+                status_code=404,
+                content={"error": f"Session not found: {session_id}"},
+            )
+        turn = start_turn(app, session, text.strip())
+        if turn is None:
+            return JSONResponse(
+                status_code=409,
+                content={"error": f"Turn already running for {session_id}"},
+            )
+        return {"session_id": session_id, "turn_id": turn.id}
+
+    @app.get("/api/sessions/{session_id}/turns/{turn_id}/events", response_model=None)
+    async def turn_events(session_id: str, turn_id: str) -> StreamingResponse | JSONResponse:
+        turn = app.state.turns.get(turn_id)
+        if turn is None or turn.session_id != session_id:
+            return JSONResponse(
+                status_code=404,
+                content={"error": f"Turn not found: {turn_id}"},
+            )
+        return StreamingResponse(iter_turn_events(turn), media_type="text/event-stream")
+
+    @app.post("/api/sessions/{session_id}/turns/{turn_id}/decision", response_model=None)
+    def post_decision(session_id: str, turn_id: str, payload: dict) -> dict | JSONResponse:
+        turn = app.state.turns.get(turn_id)
+        if turn is None or turn.session_id != session_id:
+            return JSONResponse(
+                status_code=404,
+                content={"error": f"Turn not found: {turn_id}"},
+            )
+        if not isinstance(payload, dict):
+            return JSONResponse(status_code=400, content={"error": "decision is required"})
+        pending = turn.pending
+        if pending is None:
+            if turn.path_error is not None:
+                return JSONResponse(
+                    status_code=400,
+                    content={"error": turn.path_error},
+                )
+            return JSONResponse(
+                status_code=409,
+                content={"error": f"Turn {turn_id} is not waiting for a decision"},
+            )
+        if pending.get("kind") == "write":
+            action = str(payload.get("decision", "")).strip().lower()
+            if action == "edit" and not isinstance(payload.get("content"), str):
+                return JSONResponse(status_code=400, content={"error": "content is required"})
+            if action in {"y", "yes", "a", "always", "edit"}:
+                path = str(pending.get("path", ""))
+                try:
+                    target = Path(path)
+                    resolved = target if target.is_absolute() else Path(root) / target
+                    resolved.resolve().relative_to(Path(root))
+                except (OSError, ValueError):
+                    return JSONResponse(
+                        status_code=400,
+                        content={"error": f"Path escapes workspace: {path}"},
+                    )
+        if not turn.deliver(payload):
+            return JSONResponse(
+                status_code=409,
+                content={"error": f"Turn {turn_id} is not waiting for a decision"},
+            )
+        return {"status": "delivered", "turn_id": turn_id}
+
+    @app.post("/api/sessions/{session_id}/turns/{turn_id}/cancel", response_model=None)
+    def cancel_turn(session_id: str, turn_id: str) -> dict | JSONResponse:
+        turn = app.state.turns.get(turn_id)
+        if turn is None or turn.session_id != session_id:
+            return JSONResponse(
+                status_code=404,
+                content={"error": f"Turn not found: {turn_id}"},
+            )
+        if not turn.cancel():
+            return JSONResponse(
+                status_code=409,
+                content={"error": f"Turn {turn_id} is not waiting for a decision"},
+            )
+        return {"status": "cancelled", "turn_id": turn_id}
+
+    @app.get("/api/sessions/{session_id}/changes", response_model=None)
+    def session_changes(session_id: str) -> dict | JSONResponse:
+        session = open_session(SessionStore(root), session_id)
+        if session is None:
+            return JSONResponse(
+                status_code=404,
+                content={"error": f"Session not found: {session_id}"},
+            )
+        return {"files": changed_files(session, root)}
+
+    @app.get("/api/sessions/{session_id}/file", response_model=None)
+    def read_workspace_file(session_id: str, path: str) -> dict | JSONResponse:
+        if open_session(SessionStore(root), session_id) is None:
+            return JSONResponse(
+                status_code=404,
+                content={"error": f"Session not found: {session_id}"},
+            )
+        target = _workspace_file(root, path)
+        if target is None:
+            return JSONResponse(status_code=400, content={"error": f"Path escapes workspace: {path}"})
+        if not target.is_file():
+            return JSONResponse(status_code=404, content={"error": f"File not found: {path}"})
+        return {"path": path, "content": target.read_text(encoding="utf-8", errors="replace")}
+
+    @app.put("/api/sessions/{session_id}/file", response_model=None)
+    def write_workspace_file(session_id: str, payload: dict) -> dict | JSONResponse:
+        if open_session(SessionStore(root), session_id) is None:
+            return JSONResponse(
+                status_code=404,
+                content={"error": f"Session not found: {session_id}"},
+            )
+        if not isinstance(payload, dict) or not isinstance(payload.get("content"), str):
+            return JSONResponse(status_code=400, content={"error": "content is required"})
+        path = str(payload.get("path", ""))
+        target = _workspace_file(root, path)
+        if target is None:
+            return JSONResponse(status_code=400, content={"error": f"Path escapes workspace: {path}"})
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(payload["content"], encoding="utf-8")
+        return {"path": path, "saved": True}
+
+    dist = Path(__file__).resolve().parent.parent.parent / "web" / "dist"
+    if dist.is_dir():
+        app.mount("/", StaticFiles(directory=dist, html=True), name="web")
+
+    return app

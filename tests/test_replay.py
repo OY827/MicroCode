@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from microcode.session import SessionStore, format_replay
+from microcode.session.store import SessionStore, format_replay
 
 
 def test_replay_skips_system_and_lists_turns() -> None:

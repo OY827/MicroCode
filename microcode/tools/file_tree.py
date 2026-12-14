@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from microcode.tooling import ToolDefinition, ToolResult
+from langchain_core.tools import tool
+from langgraph.prebuilt import ToolRuntime
+
+from microcode.tools.registry import ToolResult, call_tool
 from microcode.tools.list_files import SKIP_NAMES
-from microcode.workspace import resolve_tool_path
+from microcode.workspace.paths import resolve_tool_path
 
 TREE_SKIP_NAMES = SKIP_NAMES | {"node_modules", "dist", "build", ".tox"}
 DEFAULT_DEPTH = 3
@@ -72,22 +75,21 @@ def _run(input_data: dict, context) -> ToolResult:
     return ToolResult(ok=True, output="\n".join(lines))
 
 
-file_tree_tool = ToolDefinition(
-    name="file_tree",
-    description=(
-        "Show a limited-depth directory tree. Use this to see structure; "
-        "use list_files for a single folder and read_file for contents."
-    ),
-    input_schema={
-        "type": "object",
-        "properties": {
-            "path": {"type": "string"},
-            "max_depth": {
-                "type": "integer",
-                "description": f"Directory levels to expand (default {DEFAULT_DEPTH}, max {MAX_DEPTH}).",
-            },
-        },
-    },
-    validator=_validate,
-    run=_run,
-)
+@tool
+def file_tree(
+    runtime: ToolRuntime,
+    path: str = ".",
+    max_depth: int = DEFAULT_DEPTH,
+) -> str:
+    """Show a limited-depth directory tree. Use this to see structure; use list_files for a single folder and read_file for contents."""
+
+    return call_tool(
+        "file_tree",
+        {"path": path, "max_depth": max_depth},
+        _validate,
+        _run,
+        runtime.context,
+    )
+
+
+file_tree_tool = file_tree

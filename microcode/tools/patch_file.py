@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from microcode.file_edit import apply_file_change, load_text_file
-from microcode.tooling import ToolDefinition, ToolResult
-from microcode.workspace import resolve_tool_path
+from microcode.workspace.edit import apply_file_change, load_text_file
+from langchain_core.tools import tool
+from langgraph.prebuilt import ToolRuntime
+
+from microcode.tools.registry import ToolResult, call_tool
+from microcode.workspace.paths import resolve_tool_path
 
 
 def _validate(input_data: dict) -> dict:
@@ -80,33 +83,17 @@ def _run(input_data: dict, context) -> ToolResult:
     )
 
 
-patch_file_tool = ToolDefinition(
-    name="patch_file",
-    description=(
-        "Apply multiple exact substring replacements to one UTF-8 file in a single write. "
-        "Each search must match once unless that hunk sets replace_all. "
-        "If any hunk fails, the file is left unchanged."
-    ),
-    input_schema={
-        "type": "object",
-        "properties": {
-            "path": {"type": "string"},
-            "replacements": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "search": {"type": "string"},
-                        "replace": {"type": "string"},
-                        "replace_all": {"type": "boolean"},
-                        "replaceAll": {"type": "boolean"},
-                    },
-                    "required": ["search", "replace"],
-                },
-            },
-        },
-        "required": ["path", "replacements"],
-    },
-    validator=_validate,
-    run=_run,
-)
+@tool
+def patch_file(path: str, replacements: list[dict], runtime: ToolRuntime) -> str:
+    """Apply multiple exact substring replacements to one UTF-8 file in a single write. Each search must match once unless that hunk sets replace_all. If any hunk fails, the file is left unchanged."""
+
+    return call_tool(
+        "patch_file",
+        {"path": path, "replacements": replacements},
+        _validate,
+        _run,
+        runtime.context,
+    )
+
+
+patch_file_tool = patch_file

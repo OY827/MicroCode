@@ -7,7 +7,10 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
-from microcode.tooling import ToolDefinition, ToolResult
+from langchain_core.tools import tool
+from langgraph.prebuilt import ToolRuntime
+
+from microcode.tools.registry import ToolResult, call_tool
 
 DEFAULT_MAX_CHARS = 10000
 MAX_CHARS = 50000
@@ -134,20 +137,11 @@ def _html_to_text(html: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-web_fetch_tool = ToolDefinition(
-    name="web_fetch",
-    description=(
-        "Fetch a public http(s) URL and return text (HTML stripped to readable text). "
-        "Use this to read documentation or API pages. Local and private addresses are blocked."
-    ),
-    input_schema={
-        "type": "object",
-        "properties": {
-            "url": {"type": "string"},
-            "max_chars": {"type": "number"},
-        },
-        "required": ["url"],
-    },
-    validator=_validate,
-    run=_run,
-)
+@tool
+def web_fetch(url: str, runtime: ToolRuntime, max_chars: int = DEFAULT_MAX_CHARS) -> str:
+    """Fetch a public http(s) URL and return text (HTML stripped to readable text). Use this to read documentation or API pages. Local and private addresses are blocked."""
+
+    return call_tool("web_fetch", {"url": url, "max_chars": max_chars}, _validate, _run, runtime.context)
+
+
+web_fetch_tool = web_fetch

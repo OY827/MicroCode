@@ -1,8 +1,8 @@
 from pathlib import Path
 
-from microcode.checkpoint import WriteCheckpoint
-from microcode.mock_model import MockModelAdapter
-from microcode.tooling import ToolContext
+from microcode.session.checkpoint import WriteCheckpoint
+from microcode.model.mock import MockModelAdapter
+from microcode.tools.registry import ToolContext
 from microcode.tools import create_default_tool_registry
 
 

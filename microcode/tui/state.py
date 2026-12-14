@@ -3,15 +3,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable, Literal
 
-from microcode.jobs import JobStore
-from microcode.memory import ProjectMemory
-from microcode.permissions import PermissionStore
-from microcode.session import Session, SessionStore
-from microcode.todos import TodoStore
-from microcode.tooling import ToolRegistry
+from microcode.session.jobs import JobStore
+from microcode.memory.store import ProjectMemory
+from microcode.session.permissions import PermissionStore
+from microcode.session.store import Session, SessionStore
+from microcode.session.todos import TodoStore
+from microcode.tools.registry import ToolRegistry
 from microcode.tui.types import TranscriptEntry
 from microcode.types import ChatMessage, ModelAdapter
-from microcode.usage import UsageLedger
+from microcode.model.usage import UsageLedger
 
 
 @dataclass

@@ -1,11 +1,11 @@
 from pathlib import Path
 
-from microcode.agent_loop import INTERRUPTED_MESSAGE
-from microcode.repl import handle_local_command, run_repl, run_user_turn
-from microcode.session import SessionStore
-from microcode.tooling import ToolDefinition, ToolRegistry, ToolResult
+from microcode.agent.loop import INTERRUPTED_MESSAGE
+from microcode.app.repl import handle_local_command, run_repl, run_user_turn
+from microcode.session.store import SessionStore
+from microcode.tools.registry import ToolDefinition, ToolRegistry, ToolResult
 from microcode.types import AgentStep, ChatMessage, TokenUsage
-from microcode.usage import UsageLedger
+from microcode.model.usage import UsageLedger
 
 
 class ScriptedModel:

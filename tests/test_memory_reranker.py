@@ -1,8 +1,9 @@
 import json
+import re
 from pathlib import Path
 
-from microcode.memory import ProjectMemory
-from microcode.memory_reranker import (
+from microcode.memory.store import ProjectMemory
+from microcode.memory.reranker import (
     MemoryReranker,
     RerankResult,
     parse_rerank_json,
@@ -106,16 +107,16 @@ def test_from_model_respects_env(monkeypatch) -> None:
 
 
 def test_from_model_skips_mock() -> None:
-    from microcode.mock_model import MockModelAdapter
+    from microcode.model.mock import MockModelAdapter
 
     assert MemoryReranker.from_model(MockModelAdapter()) is None
-    from microcode.mock_model import MockModelAdapter
+    from microcode.model.mock import MockModelAdapter
 
     assert MemoryReranker.from_model(MockModelAdapter()) is None
 
 
 def test_complete_from_adapter_clears_tools_and_stream() -> None:
-    from microcode.memory_reranker import complete_from_adapter
+    from microcode.memory.reranker import complete_from_adapter
 
     model = _JsonModel('{"selected": ["a"]}')
     original_tools = model.tools
@@ -165,6 +166,44 @@ def test_inject_rerank_keeps_selected_note(tmp_path: Path) -> None:
     assert "Run tests with pytest." in injected
     assert "DuckDuckGo" not in injected
     assert "ruff" not in injected
+
+
+def test_rerank_sees_dense_neighbor_below_the_floor(tmp_path: Path) -> None:
+    from microcode.memory.vector import DenseVectorStore
+
+    def encoder(text: str) -> list[float]:
+        lowered = text.lower()
+        if "goldnote" in lowered:
+            return [1.0, 0.0]
+        if "paraphrasequery" in lowered:
+            return [0.25, 0.968246]
+        return [-1.0, 0.0]
+
+    def complete(prompt: str) -> str:
+        selected = ""
+        lines = prompt.splitlines()
+        for index, line in enumerate(lines):
+            if "goldnote" not in line or index == 0:
+                continue
+            match = re.search(r"\[([^\]]+)\]", lines[index - 1])
+            if match:
+                selected = match.group(1)
+        return json.dumps(
+            {"selected": [selected] if selected else [], "rejected": [], "conflicts": [], "summary": "kept"}
+        )
+
+    memory = ProjectMemory(
+        tmp_path,
+        dense=DenseVectorStore(encoder=encoder),
+        reranker=MemoryReranker(complete=complete),
+    )
+    gold = memory.manager.add("goldnote alphaomega", category="general", tags=["gold"])
+    for index in range(6):
+        memory.manager.add(f"distractor note {index} qwerty", category="general", tags=["distractor"])
+    before = memory.manager.search("paraphrasequery zetaquux", top_k=5, rerank=False)
+    after = memory.manager.search("paraphrasequery zetaquux", top_k=5, rerank=True)
+    assert gold.id not in [entry.id for entry, _score in before]
+    assert [entry.id for entry, _score in after] == [gold.id]
 
 
 def test_slash_search_does_not_call_reranker(tmp_path: Path) -> None:

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
-from microcode.skills import load_skill
-from microcode.tooling import ToolDefinition, ToolResult
+from microcode.workspace.skills import load_skill as read_skill
+from langchain_core.tools import tool
+from langgraph.prebuilt import ToolRuntime
+
+from microcode.tools.registry import ToolResult, call_tool
 
 
 def _validate(input_data: dict) -> dict:
@@ -12,7 +15,7 @@ def _validate(input_data: dict) -> dict:
 
 
 def _run(input_data: dict, context) -> ToolResult:
-    skill = load_skill(context.cwd, input_data["name"])
+    skill = read_skill(context.cwd, input_data["name"])
     if skill is None:
         return ToolResult(ok=False, output=f"Unknown skill: {input_data['name']}")
     return ToolResult(
@@ -28,17 +31,11 @@ def _run(input_data: dict, context) -> ToolResult:
     )
 
 
-load_skill_tool = ToolDefinition(
-    name="load_skill",
-    description=(
-        "Load a local SKILL.md by name from .microcode/skills/<name>/SKILL.md. "
-        "Use when a listed skill matches the current task."
-    ),
-    input_schema={
-        "type": "object",
-        "properties": {"name": {"type": "string"}},
-        "required": ["name"],
-    },
-    validator=_validate,
-    run=_run,
-)
+@tool
+def load_skill(name: str, runtime: ToolRuntime) -> str:
+    """Load a local SKILL.md by name from .microcode/skills/<name>/SKILL.md. Use when a listed skill matches the current task."""
+
+    return call_tool("load_skill", {"name": name}, _validate, _run, runtime.context)
+
+
+load_skill_tool = load_skill

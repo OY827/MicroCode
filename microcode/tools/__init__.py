@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from microcode.tooling import ToolDefinition, ToolRegistry
+from microcode.tools.registry import ToolRegistry
 from microcode.tools.ask_user import ask_user_tool
 from microcode.tools.await_job import await_job_tool
 from microcode.tools.batch_ops import batch_copy_tool, batch_delete_tool, batch_move_tool
@@ -24,7 +24,7 @@ from microcode.tools.web_search import web_search_tool
 from microcode.tools.write_file import write_file_tool
 
 
-def _builtin_tools() -> list[ToolDefinition]:
+def _builtin_tools() -> list:
     return [
         list_files_tool,
         file_tree_tool,

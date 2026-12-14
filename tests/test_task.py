@@ -1,8 +1,8 @@
 from pathlib import Path
 
-from microcode.agent_loop import run_agent_turn
-from microcode.mock_model import MockModelAdapter
-from microcode.tooling import ToolContext
+from microcode.agent.loop import run_agent_turn
+from microcode.model.mock import MockModelAdapter
+from microcode.tools.registry import ToolContext
 from microcode.tools import create_default_tool_registry, create_subagent_tool_registry
 from microcode.tools.task import READ_ONLY_TOOLS
 from microcode.types import AgentStep, ChatMessage

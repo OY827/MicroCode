@@ -1,11 +1,11 @@
 from pathlib import Path
 
-from microcode.checkpoint import WriteCheckpoint, remember_write_group
-from microcode.memory import ProjectMemory
-from microcode.repl import run_repl
-from microcode.session import SessionStore
-from microcode.session_note import build_session_note, finish_session_memory
-from microcode.tooling import ToolRegistry
+from microcode.session.checkpoint import WriteCheckpoint, remember_write_group
+from microcode.memory.store import ProjectMemory
+from microcode.app.repl import run_repl
+from microcode.session.store import SessionStore
+from microcode.memory.note import build_session_note, finish_session_memory
+from microcode.tools.registry import ToolRegistry
 from microcode.types import AgentStep, ChatMessage
 
 

@@ -1,8 +1,8 @@
 import subprocess
 from pathlib import Path
 
-from microcode.mock_model import MockModelAdapter
-from microcode.tooling import ToolContext
+from microcode.model.mock import MockModelAdapter
+from microcode.tools.registry import ToolContext
 from microcode.tools import create_default_tool_registry
 
 

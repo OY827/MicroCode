@@ -1,7 +1,10 @@
 from __future__ import annotations
 
-from microcode.file_edit import apply_file_change
-from microcode.tooling import ToolDefinition, ToolResult
+from microcode.workspace.edit import apply_file_change
+from langchain_core.tools import tool
+from langgraph.prebuilt import ToolRuntime
+
+from microcode.tools.registry import ToolResult, call_tool
 
 
 def _validate(input_data: dict) -> dict:
@@ -18,17 +21,11 @@ def _run(input_data: dict, context) -> ToolResult:
     return apply_file_change(context, input_data["path"], input_data["content"])
 
 
-write_file_tool = ToolDefinition(
-    name="write_file",
-    description="Create or overwrite a UTF-8 text file relative to the workspace root.",
-    input_schema={
-        "type": "object",
-        "properties": {
-            "path": {"type": "string"},
-            "content": {"type": "string"},
-        },
-        "required": ["path", "content"],
-    },
-    validator=_validate,
-    run=_run,
-)
+@tool
+def write_file(path: str, content: str, runtime: ToolRuntime) -> str:
+    """Create or overwrite a UTF-8 text file relative to the workspace root."""
+
+    return call_tool("write_file", {"path": path, "content": content}, _validate, _run, runtime.context)
+
+
+write_file_tool = write_file

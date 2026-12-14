@@ -1,16 +1,16 @@
 import json
 from pathlib import Path
 
-from microcode.permissions import (
+from microcode.session.permissions import (
     PermissionStore,
     format_permission_mode,
     parse_decision,
     parse_mode_command,
     parse_permissions_command,
 )
-from microcode.session import SessionStore
-from microcode.repl import run_repl, run_user_turn
-from microcode.tooling import ToolContext
+from microcode.session.store import SessionStore
+from microcode.app.repl import run_repl, run_user_turn
+from microcode.tools.registry import ToolContext
 from microcode.tools import create_default_tool_registry
 from microcode.types import AgentStep, ChatMessage
 

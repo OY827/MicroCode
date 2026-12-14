@@ -1,9 +1,9 @@
 from pathlib import Path
 
-from microcode.mock_model import MockModelAdapter
-from microcode.tooling import ToolContext
+from microcode.model.mock import MockModelAdapter
+from microcode.tools.registry import ToolContext
 from microcode.tools import create_default_tool_registry
-from microcode.workspace import resolve_tool_path
+from microcode.workspace.paths import resolve_tool_path
 
 
 def test_list_files_sees_workspace(tmp_path: Path) -> None:

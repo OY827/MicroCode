@@ -6,9 +6,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-from microcode.tooling import ToolDefinition, ToolResult
+from langchain_core.tools import tool
+from langgraph.prebuilt import ToolRuntime
+
+from microcode.tools.registry import ToolResult, call_tool, fields
 from microcode.tools.list_files import SKIP_NAMES
-from microcode.workspace import relative_workspace_path, resolve_tool_path
+from microcode.workspace.paths import relative_workspace_path, resolve_tool_path
 
 FRAMEWORKS = ("auto", "pytest", "unittest")
 SKIP_DIRS = SKIP_NAMES | {"node_modules", "dist", "build", ".tox"}
@@ -215,22 +218,23 @@ def _run(input_data: dict, context) -> ToolResult:
     return ToolResult(ok=completed.returncode == 0, output=report)
 
 
-test_runner_tool = ToolDefinition(
-    name="test_runner",
-    description=(
-        "Discover and run Python tests in the workspace (pytest if available, else unittest). "
-        "Returns pass/fail counts and failure names. Use this after code changes instead of "
-        "guessing a pytest command. Use run_command for non-test scripts."
-    ),
-    input_schema={
-        "type": "object",
-        "properties": {
-            "path": {"type": "string", "description": "Test file or directory (default: workspace root)."},
-            "framework": {"type": "string", "enum": list(FRAMEWORKS)},
-            "pattern": {"type": "string", "description": "pytest/unittest -k expression."},
-            "timeout": {"type": "integer"},
-        },
-    },
-    validator=_validate,
-    run=_run,
-)
+@tool
+def test_runner(
+    runtime: ToolRuntime,
+    path: str = ".",
+    framework: str = "auto",
+    pattern: str | None = None,
+    timeout: int = DEFAULT_TIMEOUT,
+) -> str:
+    """Discover and run Python tests in the workspace (pytest if available, else unittest). Returns pass/fail counts and failure names. Use this after code changes instead of guessing a pytest command. Use run_command for non-test scripts."""
+
+    return call_tool(
+        "test_runner",
+        fields(path=path, framework=framework, pattern=pattern, timeout=timeout),
+        _validate,
+        _run,
+        runtime.context,
+    )
+
+
+test_runner_tool = test_runner

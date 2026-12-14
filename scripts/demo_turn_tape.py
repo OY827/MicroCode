@@ -10,9 +10,9 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from microcode.agent_loop import run_agent_turn
-from microcode.tooling import ToolDefinition, ToolRegistry, ToolResult
-from microcode.turn_tape import TurnTape, format_tape, tape_path
+from microcode.agent.loop import run_agent_turn
+from microcode.tools.registry import ToolDefinition, ToolRegistry, ToolResult
+from microcode.agent.tape import TurnTape, format_tape, tape_path
 from microcode.types import AgentStep
 
 

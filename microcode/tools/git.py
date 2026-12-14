@@ -4,9 +4,12 @@ import os
 import subprocess
 from pathlib import Path
 
-from microcode.file_edit import PROTECTED_NAMES
-from microcode.tooling import ToolDefinition, ToolResult
-from microcode.workspace import relative_workspace_path, resolve_tool_path
+from microcode.workspace.edit import PROTECTED_NAMES
+from langchain_core.tools import tool
+from langgraph.prebuilt import ToolRuntime
+
+from microcode.tools.registry import ToolResult, call_tool, fields
+from microcode.workspace.paths import relative_workspace_path, resolve_tool_path
 
 ACTIONS = ("status", "diff", "log", "add", "commit")
 DEFAULT_MAX_LINES = 80
@@ -196,29 +199,24 @@ def _run(input_data: dict, context) -> ToolResult:
         return ToolResult(ok=False, output="git command timed out.")
 
 
-git_tool = ToolDefinition(
-    name="git",
-    description=(
-        "Inspect, stage, or commit the workspace git repo. "
-        "status and log are read-only; diff shows staged and unstaged patches; "
-        "add stages listed paths (no flags); commit requires staged files and user approval. "
-        "Use run_command for other git verbs such as push."
-    ),
-    input_schema={
-        "type": "object",
-        "properties": {
-            "action": {"type": "string", "enum": list(ACTIONS)},
-            "message": {"type": "string", "description": "Commit message, required for commit."},
-            "paths": {
-                "type": "array",
-                "items": {"type": "string"},
-                "description": "File or folder paths to stage, required for add.",
-            },
-            "path": {"type": "string", "description": "Single path to stage (add)."},
-            "max_lines": {"type": "integer"},
-        },
-        "required": ["action"],
-    },
-    validator=_validate,
-    run=_run,
-)
+@tool
+def git(
+    action: str,
+    runtime: ToolRuntime,
+    message: str = "",
+    paths: list[str] | None = None,
+    path: str | None = None,
+    max_lines: int = DEFAULT_MAX_LINES,
+) -> str:
+    """Inspect, stage, or commit the workspace git repo. status and log are read-only; diff shows staged and unstaged patches; add stages listed paths (no flags); commit requires staged files and user approval. Use run_command for other git verbs such as push."""
+
+    return call_tool(
+        "git",
+        fields(action=action, message=message, paths=paths, path=path, max_lines=max_lines),
+        _validate,
+        _run,
+        runtime.context,
+    )
+
+
+git_tool = git

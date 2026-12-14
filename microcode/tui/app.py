@@ -6,12 +6,12 @@ import threading
 import time
 from typing import Any, Callable
 
-from microcode.models import model_label
-from microcode.repl import apply_local_command, handle_local_command, run_user_turn
-from microcode.session import Session
-from microcode.session_note import finish_session_memory
-from microcode.shortcuts import execute_tool_shortcut, parse_tool_shortcut
-from microcode.tooling import WriteDecision
+from microcode.model.factory import model_label
+from microcode.app.repl import apply_local_command, handle_local_command, run_user_turn
+from microcode.session.store import Session
+from microcode.memory.note import finish_session_memory
+from microcode.app.shortcuts import execute_tool_shortcut, parse_tool_shortcut
+from microcode.tools.registry import WriteDecision
 from microcode.tui.chrome import (
     invalidate_terminal_size_cache,
     render_banner,

@@ -1,0 +1,4 @@
+{
+  "id": "fix_merge_counts",
+  "prompt": "工作区里的 counts.py 有一个 merge_counts(left, right)。两个参数都是计数字典。请只改这个函数，使同一个键的计数相加，而不是被右边覆盖。不要修改输入字典。"
+}

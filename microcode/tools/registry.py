@@ -1,0 +1,299 @@
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Callable
+
+from langgraph.prebuilt import ToolRuntime
+
+if TYPE_CHECKING:
+    from microcode.session.checkpoint import WriteCheckpoint
+    from microcode.session.jobs import JobStore
+    from microcode.session.permissions import Kind, PermissionStore
+    from microcode.session.todos import TodoStore
+    from microcode.agent.tape import TurnTape
+    from microcode.types import ModelAdapter
+
+
+@dataclass(slots=True)
+class ToolResult:
+    ok: bool
+    output: str
+
+
+@dataclass(slots=True)
+class WriteDecision:
+    """What to do with a proposed file write. content=None keeps the proposal."""
+
+    allow: bool
+    remember: bool = False
+    content: str | None = None
+
+
+def interpret_write_decision(decision: Any, proposed: str) -> tuple[str | None, bool]:
+    """Return (text to write, remember). None means the write was rejected."""
+
+    if isinstance(decision, WriteDecision):
+        if not decision.allow:
+            return None, False
+        return proposed if decision.content is None else decision.content, decision.remember
+    from microcode.session.permissions import parse_decision
+
+    allowed, remember = parse_decision(decision)
+    if not allowed:
+        return None, False
+    return proposed, remember
+
+
+@dataclass(slots=True)
+class ToolContext:
+    """Runtime facts a tool needs: workspace root, preview, and optional approval."""
+
+    cwd: str
+    on_write_preview: Callable[[str, str], None] | None = None
+    on_approve: Callable[[str], Any] | None = None
+    on_revise_write: Callable[[str, str, str], Any] | None = None
+    checkpoint: WriteCheckpoint | None = None
+    permissions: PermissionStore | None = None
+    todos: TodoStore | None = None
+    jobs: JobStore | None = None
+    on_ask_user: Callable[[str], str] | None = None
+    model: ModelAdapter | None = None
+    on_tool_start: Callable[[str, dict], None] | None = None
+    on_tool_result: Callable[[str, str, bool], None] | None = None
+    permission_mode: str = "ask"
+    tape: TurnTape | None = None
+
+    def approve(self, summary: str, *, kind: Kind | None = None, key: str | None = None) -> bool:
+        """Return True when the user allows a write or command. None means auto-approve."""
+
+        from microcode.session.permissions import normalize_permission_mode, parse_decision
+
+        mode = normalize_permission_mode(self.permission_mode)
+        if mode == "read":
+            return False
+        if mode == "yes":
+            return True
+        if self.permissions is not None and kind and key and self.permissions.is_allowed(kind, key):
+            return True
+        if self.on_approve is None:
+            return True
+        started = time.perf_counter()
+        decision = self.on_approve(summary)
+        self._record_wait("approval", started)
+        allowed, remember = parse_decision(decision)
+        if allowed and remember and self.permissions is not None and kind and key:
+            if self.permissions.allow(kind, key):
+                self.permissions.save()
+        return allowed
+
+    def revise_write(
+        self,
+        path: str,
+        proposed: str,
+        preview: str,
+        *,
+        kind: Kind | None = None,
+        key: str | None = None,
+    ) -> str | None:
+        """Return the text to write, or None when the user rejects the change.
+
+        A revise callback may replace proposed. Remembered allows and --yes / read
+        mode skip the editor and keep the model's text.
+        """
+
+        from microcode.session.permissions import normalize_permission_mode
+
+        mode = normalize_permission_mode(self.permission_mode)
+        if mode == "read":
+            return None
+        if mode == "yes":
+            return proposed
+        if self.permissions is not None and kind and key and self.permissions.is_allowed(kind, key):
+            return proposed
+        started = time.perf_counter()
+        if self.on_revise_write is not None:
+            decision = self.on_revise_write(path, proposed, preview)
+        elif self.on_approve is None:
+            return proposed
+        else:
+            decision = self.on_approve(f"Write {path}?\n{preview}")
+        self._record_wait("approval", started)
+        content, remember = interpret_write_decision(decision, proposed)
+        if content is not None and remember and self.permissions is not None and kind and key:
+            if self.permissions.allow(kind, key):
+                self.permissions.save()
+        return content
+
+    def reject_text(self, what: str) -> str:
+        from microcode.session.permissions import normalize_permission_mode
+
+        if normalize_permission_mode(self.permission_mode) == "read":
+            return f"Read-only mode: {what} blocked this session."
+        return f"User rejected {what}"
+
+    def ask(self, question: str) -> str | None:
+        """Return the user's one-line answer, or None when nobody can be asked."""
+
+        if self.on_ask_user is None:
+            return None
+        started = time.perf_counter()
+        answer = self.on_ask_user(question)
+        self._record_wait("ask", started)
+        return answer
+
+    def _record_wait(self, reason: str, started: float) -> None:
+        if self.tape is None:
+            return
+        from microcode.agent.tape import elapsed_ms
+
+        self.tape.record_wait(reason=reason, duration_ms=elapsed_ms(started))
+
+
+Validator = Callable[[Any], Any]
+Runner = Callable[[Any, ToolContext], ToolResult]
+
+
+@dataclass(slots=True)
+class ToolDefinition:
+    """Adapter for tests and MCP tools. Built-in tools are @tool functions."""
+
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+    validator: Validator
+    run: Runner
+
+
+def fields(**kwargs: Any) -> dict[str, Any]:
+    """Drop missing optional arguments so validators can apply their own defaults."""
+
+    return {key: value for key, value in kwargs.items() if value is not None}
+
+
+def call_tool(
+    name: str,
+    raw: dict[str, Any],
+    validate: Validator,
+    run: Runner,
+    context: ToolContext,
+) -> str:
+    """Run a tool body. Expected failures raise ToolException for ToolNode."""
+
+    from langchain_core.tools import ToolException
+
+    try:
+        parsed = validate(raw)
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except Exception as error:
+        raise ToolException(f"{name} error: {error}") from error
+    try:
+        result = run(parsed, context)
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except Exception as error:
+        raise ToolException(f"{name} error: {error}") from error
+    if not result.ok:
+        raise ToolException(result.output)
+    return result.output
+
+
+def _tool_error_message(error: Exception) -> str:
+    from langgraph.prebuilt.tool_node import ToolInvocationError
+
+    if isinstance(error, ToolInvocationError):
+        return error.message
+    return str(error)
+
+
+def definition_to_tool(definition: ToolDefinition):
+    """Wrap a ToolDefinition so ToolNode can inject ToolRuntime."""
+
+    from langchain_core.tools import tool
+
+    def runner(runtime: ToolRuntime, **kwargs: Any) -> str:
+        return call_tool(
+            definition.name,
+            fields(**kwargs),
+            definition.validator,
+            definition.run,
+            runtime.context,
+        )
+
+    runner.__name__ = definition.name
+    runner.__doc__ = definition.description
+    schema = definition.input_schema or {"type": "object", "properties": {}}
+    return tool(definition.name, args_schema=schema, description=definition.description)(runner)
+
+
+class ToolRegistry:
+    def __init__(self, tools: list[Any]) -> None:
+        self._tools: dict[str, Any] = {}
+        self._node: Any = None
+        for tool in tools:
+            self.add(tool)
+
+    def add(self, tool: Any) -> None:
+        from langchain_core.tools import BaseTool
+
+        wrapped = tool if isinstance(tool, BaseTool) else definition_to_tool(tool)
+        self._tools[wrapped.name] = wrapped
+        self._node = None
+
+    def list(self) -> list[Any]:
+        return list(self._tools.values())
+
+    def find(self, name: str) -> Any | None:
+        return self._tools.get(name)
+
+    def node(self) -> Any:
+        """LangGraph node that executes this registry and injects ToolRuntime."""
+
+        if self._node is None:
+            from langgraph.prebuilt import ToolNode
+
+            self._node = ToolNode(self.list(), handle_tool_errors=_tool_error_message)
+        return self._node
+
+    def execute(self, tool_name: str, input_data: Any, context: ToolContext) -> ToolResult:
+        tool = self.find(tool_name)
+        if tool is None:
+            return ToolResult(ok=False, output=f"Unknown tool: {tool_name}")
+        args = input_data if isinstance(input_data, dict) else {}
+        try:
+            message = _invoke_tool(self.node(), tool_name, args, context)
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        failed = getattr(message, "status", None) == "error"
+        return ToolResult(ok=not failed, output=_text(message))
+
+
+def _invoke_tool(node: Any, tool_name: str, args: dict[str, Any], context: ToolContext) -> Any:
+    from langchain_core.messages import AIMessage
+    from langgraph.runtime import Runtime
+
+    message = AIMessage(
+        content="",
+        tool_calls=[{"name": tool_name, "args": args, "id": "1", "type": "tool_call"}],
+    )
+    config = {"configurable": {"__pregel_runtime": Runtime(context=context)}}
+    result = _invoke_quietly(node, {"messages": [message]}, config)
+    return result["messages"][-1]
+
+
+def _invoke_quietly(node: Any, state: dict[str, Any], config: dict[str, Any]) -> Any:
+    """ToolRuntime's context field is typed loosely, so pydantic warns on every call."""
+
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Pydantic serializer warnings")
+        return node.invoke(state, config)
+
+
+def _text(message: Any) -> str:
+    content = getattr(message, "content", "")
+    if isinstance(content, str):
+        return content
+    return str(content)

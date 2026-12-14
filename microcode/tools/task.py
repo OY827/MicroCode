@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from typing import TypedDict
 
-from microcode.tooling import ToolDefinition, ToolResult
+from langchain_core.tools import tool
+from langgraph.prebuilt import ToolRuntime
+
+from microcode.tools.registry import ToolResult, call_tool, fields
 
 READ_ONLY_TOOLS = frozenset(
     {"list_files", "file_tree", "read_file", "grep_files", "find_symbols", "find_references"}
@@ -77,7 +80,7 @@ def run_subagent(agent_type: str, prompt: str, context) -> ToolResult:
     if context.model is None:
         return ToolResult(ok=False, output="No model available to run a sub-agent.")
 
-    from microcode.agent_loop import run_agent_turn
+    from microcode.agent.graph import run_graph_turn
     from microcode.tools import create_subagent_tool_registry
 
     spec = AGENT_TYPES[agent_type]
@@ -95,7 +98,7 @@ def run_subagent(agent_type: str, prompt: str, context) -> ToolResult:
     nested_tape = context.tape.spawn() if context.tape is not None else None
     if nested_tape is not None:
         nested_tape.record_user(prompt)
-    nested = run_agent_turn(
+    nested = run_graph_turn(
         model=context.model,
         tools=create_subagent_tool_registry(spec["allowed_tools"]),
         messages=[
@@ -134,32 +137,18 @@ def _run(input_data: dict, context) -> ToolResult:
     return run_subagent(input_data["agent_type"], input_data["prompt"], context)
 
 
-task_tool = ToolDefinition(
-    name="task",
-    description=(
-        "Spawn an isolated sub-agent and get back only its final summary. "
-        "Use explore for a fast read-only search, plan for a thorough read-only analysis, "
-        "or general for a multi-step change that should not fill the parent conversation."
-    ),
-    input_schema={
-        "type": "object",
-        "properties": {
-            "description": {
-                "type": "string",
-                "description": "Short label for the sub-task.",
-            },
-            "prompt": {
-                "type": "string",
-                "description": "Full instructions for the sub-agent. Defaults to description.",
-            },
-            "agent_type": {
-                "type": "string",
-                "enum": ["explore", "plan", "general"],
-                "description": "explore and plan are read-only; general may edit the workspace.",
-            },
-        },
-        "required": ["description"],
-    },
-    validator=_validate,
-    run=_run,
-)
+@tool
+def task(
+    runtime: ToolRuntime,
+    description: str = "",
+    prompt: str | None = None,
+    agent_type: str = "general",
+    task_prompt: str | None = None,
+) -> str:
+    """Spawn an isolated sub-agent and get back only its final summary. Use explore for a fast read-only search, plan for a thorough read-only analysis, or general for a multi-step change that should not fill the parent conversation."""
+
+    raw = fields(description=description, prompt=prompt, agent_type=agent_type, task=task_prompt)
+    return call_tool("task", raw, _validate, _run, runtime.context)
+
+
+task_tool = task

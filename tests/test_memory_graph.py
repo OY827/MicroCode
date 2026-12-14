@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from microcode.memory import MemoryScope, ProjectMemory
-from microcode.memory_graph import (
+from microcode.memory.store import MemoryScope, ProjectMemory
+from microcode.memory.graph import (
     MemoryGraphStore,
     graph_shaped_query,
 )

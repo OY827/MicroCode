@@ -1,0 +1,584 @@
+from __future__ import annotations
+
+import time
+from typing import Annotated, Any, Callable, TypedDict
+
+from langchain_core.messages import RemoveMessage
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.message import REMOVE_ALL_MESSAGES, add_messages
+from langgraph.types import Send
+
+from microcode.agent.loop import INTERRUPTED_MESSAGE, _interrupt_turn
+from microcode.agent.compact import CompactReport, compact_limit, compact_messages
+from microcode.model.factory import model_label
+from microcode.model.messages import (
+    assistant_transcript,
+    calls_carrying_thinking,
+    chat_messages_from_langchain,
+    to_langchain_messages,
+    tool_call_transcript,
+)
+from microcode.tools.registry import ToolContext, ToolRegistry, ToolResult
+from microcode.agent.tape import TurnTape, elapsed_ms
+from microcode.types import ChatMessage, ModelAdapter, ToolCall
+
+
+def _merge_outputs(left: list | None, right: list | None) -> list:
+    """Collect one result per parallel branch. None clears the list after join."""
+
+    if right is None:
+        return []
+    return [*(left or []), *right]
+
+
+class TurnState(TypedDict):
+    messages: Annotated[list, add_messages]
+    step: int
+    pending: list
+    route: str
+    outputs: Annotated[list, _merge_outputs]
+
+
+def run_graph_turn(
+    *,
+    model: ModelAdapter,
+    tools: ToolRegistry,
+    messages: list[ChatMessage],
+    cwd: str,
+    max_steps: int = 20,
+    on_tool_start: Callable[[str, dict], None] | None = None,
+    on_tool_result: Callable[[str, str, bool], None] | None = None,
+    on_assistant_message: Callable[[str], None] | None = None,
+    on_text_delta: Callable[[str], None] | None = None,
+    on_write_preview: Callable[[str, str], None] | None = None,
+    on_approve: Callable[[str], Any] | None = None,
+    on_revise_write: Callable[[str, str, str], Any] | None = None,
+    on_ask_user: Callable[[str], str] | None = None,
+    checkpoint: Any = None,
+    compact_max_chars: int | None = None,
+    on_compact: Callable[[CompactReport], None] | None = None,
+    permissions: Any = None,
+    todos: Any = None,
+    jobs: Any = None,
+    usage: Any = None,
+    permission_mode: str = "ask",
+    tape: TurnTape | None = None,
+    thread_id: str | None = None,
+) -> list[ChatMessage]:
+    """One user turn on a LangGraph. Nodes return only new messages.
+
+    thread_id stores the graph in .microcode/graph.sqlite so the next turn of
+    this session continues from the saved messages.
+    """
+
+    kwargs = dict(
+        model=model,
+        tools=tools,
+        cwd=cwd,
+        max_steps=max_steps,
+        on_tool_start=on_tool_start,
+        on_tool_result=on_tool_result,
+        on_assistant_message=on_assistant_message,
+        on_text_delta=on_text_delta,
+        on_write_preview=on_write_preview,
+        on_approve=on_approve,
+        on_revise_write=on_revise_write,
+        on_ask_user=on_ask_user,
+        checkpoint=checkpoint,
+        compact_max_chars=compact_max_chars,
+        on_compact=on_compact,
+        permissions=permissions,
+        todos=todos,
+        jobs=jobs,
+        usage=usage,
+        permission_mode=permission_mode,
+        tape=tape,
+    )
+    # One serial tool call is one step, so the cap covers a batch rather than a single tools node.
+    limit = max(max_steps * 32 + 32, 100)
+    if thread_id:
+        from microcode.session.graph_store import open_graph_saver
+
+        with open_graph_saver(cwd) as saver:
+            app = compile_turn_graph(**kwargs, checkpointer=saver)
+            config = {"configurable": {"thread_id": thread_id}, "recursion_limit": limit}
+            final = _finish_paused_turn(app, config, messages)
+            if final is None:
+                final = app.invoke(_resume_input(app, config, messages), config=config)
+            return chat_messages_from_langchain(list(final["messages"]))
+
+    app = compile_turn_graph(**kwargs)
+    final = app.invoke(
+        {
+            "messages": to_langchain_messages(messages),
+            "step": 0,
+            "pending": [],
+            "route": "model",
+            "outputs": None,
+        },
+        config={"recursion_limit": limit},
+    )
+    return chat_messages_from_langchain(list(final["messages"]))
+
+
+def _finish_paused_turn(app: Any, config: dict, messages: list[ChatMessage]) -> dict | None:
+    """Continue a checkpoint that still has a node to run.
+
+    A finished turn has an empty next tuple. Passing new input there resets
+    step, pending, and route. A paused turn must be resumed with no input so
+    those values stay as the last node left them.
+    """
+
+    snapshot = app.get_state(config)
+    if not tuple(snapshot.next or ()):
+        return None
+    existing = list((snapshot.values or {}).get("messages") or [])
+    stored = chat_messages_from_langchain(existing) if existing else []
+    followup = _followup_after_pause(stored, messages)
+    final = app.invoke(None, config)
+    if followup is None:
+        return final
+    resumed = chat_messages_from_langchain(list(final["messages"]))
+    return app.invoke(_resume_input(app, config, _apply_followup(resumed, followup)), config=config)
+
+
+def _followup_after_pause(stored: list[ChatMessage], incoming: list[ChatMessage]) -> dict | None:
+    """Rows to run after the paused turn, and a system line to put in front.
+
+    The REPL rewrites the leading system message on every user line. That row
+    no longer matches the checkpoint, but the rest of the paused transcript does.
+    """
+
+    if not stored:
+        return None
+    stored_body, incoming_body, system = _system_delta(stored, incoming)
+    if incoming_body[: len(stored_body)] != stored_body:
+        return None
+    extra = list(incoming_body[len(stored_body) :])
+    if not extra:
+        return None
+    return {"extra": extra, "system": system}
+
+
+def _system_delta(
+    stored: list[ChatMessage], incoming: list[ChatMessage]
+) -> tuple[list[ChatMessage], list[ChatMessage], ChatMessage | None]:
+    stored_has = bool(stored) and stored[0].get("role") == "system"
+    incoming_has = bool(incoming) and incoming[0].get("role") == "system"
+    stored_body = stored[1:] if stored_has else list(stored)
+    incoming_body = incoming[1:] if incoming_has else list(incoming)
+    system = incoming[0] if incoming_has and (not stored_has or incoming[0] != stored[0]) else None
+    return stored_body, incoming_body, system
+
+
+def _apply_followup(resumed: list[ChatMessage], followup: dict) -> list[ChatMessage]:
+    extra = list(followup["extra"])
+    system = followup["system"]
+    if system is None:
+        return [*resumed, *extra]
+    body = resumed[1:] if resumed and resumed[0].get("role") == "system" else list(resumed)
+    return [system, *body, *extra]
+
+
+def _resume_input(app: Any, config: dict, messages: list[ChatMessage]) -> dict:
+    """Append only the new rows when this thread already has a saved transcript."""
+
+    stored: list[ChatMessage] = []
+    snapshot = app.get_state(config)
+    existing = list((snapshot.values or {}).get("messages") or [])
+    if existing:
+        stored = chat_messages_from_langchain(existing)
+    if not stored:
+        incoming = to_langchain_messages(messages)
+    elif messages[: len(stored)] == stored:
+        incoming = to_langchain_messages(messages[len(stored) :])
+    elif len(messages) > len(stored):
+        incoming = [RemoveMessage(id=REMOVE_ALL_MESSAGES), *to_langchain_messages(messages)]
+    else:
+        incoming = to_langchain_messages(messages)
+    return {"messages": incoming, "step": 0, "pending": [], "route": "model", "outputs": None}
+
+
+def compile_turn_graph(
+    *,
+    model: ModelAdapter,
+    tools: ToolRegistry,
+    cwd: str,
+    max_steps: int = 20,
+    on_tool_start: Callable[[str, dict], None] | None = None,
+    on_tool_result: Callable[[str, str, bool], None] | None = None,
+    on_assistant_message: Callable[[str], None] | None = None,
+    on_text_delta: Callable[[str], None] | None = None,
+    on_write_preview: Callable[[str, str], None] | None = None,
+    on_approve: Callable[[str], Any] | None = None,
+    on_revise_write: Callable[[str, str, str], Any] | None = None,
+    on_ask_user: Callable[[str], str] | None = None,
+    checkpoint: Any = None,
+    compact_max_chars: int | None = None,
+    on_compact: Callable[[CompactReport], None] | None = None,
+    permissions: Any = None,
+    todos: Any = None,
+    jobs: Any = None,
+    usage: Any = None,
+    permission_mode: str = "ask",
+    tape: TurnTape | None = None,
+    checkpointer: Any = None,
+):
+    """Compile the model/tool graph. Sub-agents invoke their own copy."""
+
+    max_chars = compact_limit() if compact_max_chars is None else compact_max_chars
+    box = {"streamed": False}
+
+    def context() -> ToolContext:
+        return ToolContext(
+            cwd=cwd,
+            on_write_preview=on_write_preview,
+            on_approve=on_approve,
+            on_revise_write=on_revise_write,
+            on_ask_user=on_ask_user,
+            checkpoint=checkpoint,
+            permissions=permissions,
+            todos=todos,
+            jobs=jobs,
+            permission_mode=permission_mode,
+            model=model,
+            on_tool_start=on_tool_start,
+            on_tool_result=on_tool_result,
+            tape=tape,
+        )
+
+    def model_node(state: TurnState) -> dict[str, Any]:
+        current = chat_messages_from_langchain(list(state["messages"]))
+        step = int(state["step"])
+        if step >= max_steps:
+            fallback = "Reached the maximum tool step limit for this turn."
+            if tape is not None:
+                tape.record_stop("max_steps")
+            if on_assistant_message:
+                on_assistant_message(fallback)
+            return {
+                "messages": to_langchain_messages([{"role": "assistant", "content": fallback}]),
+                "step": step,
+                "pending": [],
+                "route": "end",
+            }
+
+        compacted, report = compact_messages(current, max_chars=max_chars, cwd=cwd)
+        if report.compacted and on_compact:
+            on_compact(report)
+        if report.compacted and tape is not None:
+            tape.record_compact(report.summary())
+        replaced = compacted != current
+
+        box["streamed"] = False
+
+        def emit_delta(chunk: str) -> None:
+            if not chunk:
+                return
+            box["streamed"] = True
+            if on_text_delta:
+                on_text_delta(chunk)
+
+        started = time.perf_counter()
+        try:
+            next_step = model.next(compacted, on_text_delta=emit_delta if on_text_delta else None)
+            if tape is not None:
+                tape.record_model(
+                    model=model_label(model),
+                    step=next_step,
+                    roles=[str(item.get("role", "")) for item in compacted],
+                    duration_ms=elapsed_ms(started),
+                )
+            if usage is not None:
+                usage.record(
+                    model=model_label(model),
+                    usage=getattr(next_step, "usage", None),
+                    messages=compacted,
+                    step=next_step,
+                )
+        except KeyboardInterrupt:
+            start = len(compacted)
+            updated = _interrupt_turn(
+                compacted,
+                on_assistant_message=on_assistant_message,
+                on_text_delta=on_text_delta,
+                streamed=box["streamed"],
+                tape=tape,
+            )
+            return _message_update(updated[start:], full=updated if replaced else None, step=step + 1, route="end")
+        except Exception as error:  # noqa: BLE001
+            fallback = f"Model API error ({type(error).__name__}): {error}"
+            if tape is not None:
+                tape.record_stop("api_error", detail=type(error).__name__, duration_ms=elapsed_ms(started))
+            if on_assistant_message:
+                on_assistant_message(fallback)
+            delta = [{"role": "assistant", "content": fallback}]
+            full = [*compacted, *delta] if replaced else None
+            return _message_update(delta, full=full, step=step + 1, route="end")
+
+        if box["streamed"] and on_text_delta:
+            on_text_delta("\n")
+
+        if next_step.type != "tool_calls" or not next_step.calls:
+            if not box["streamed"] and on_assistant_message:
+                on_assistant_message(next_step.content)
+            delta = [assistant_transcript(next_step.content, next_step.thinking)]
+            full = [*compacted, *delta] if replaced else None
+            return _message_update(delta, full=full, step=step + 1, route="end")
+
+        calls = calls_carrying_thinking(next_step.calls, next_step.thinking)
+        if replaced:
+            return {
+                "messages": _replace_messages(compacted),
+                "step": step + 1,
+                "pending": calls,
+                "route": "tools",
+                "outputs": None,
+            }
+        return {"step": step + 1, "pending": calls, "route": "tools", "outputs": None}
+
+    def tool_node(state: TurnState) -> dict[str, Any]:
+        """Run one write or mixed-batch call, then come back for the next.
+
+        Each call is its own step so a checkpoint can sit between them. Resuming
+        a stopped batch continues at the call that has not returned yet.
+        """
+
+        pending = list(state["pending"])
+        if not pending:
+            return _message_update([], step=state["step"], route="model", pending=[])
+        call = pending[0]
+        rest = pending[1:]
+        started = time.perf_counter()
+        if on_tool_start:
+            on_tool_start(call["toolName"], call["input"])
+        if tools.find(call["toolName"]) is None:
+            result = ToolResult(ok=False, output=f"Unknown tool: {call['toolName']}")
+            _record_tool(
+                call,
+                result,
+                tape=tape,
+                on_tool_result=on_tool_result,
+                duration_ms=elapsed_ms(started),
+            )
+            return _message_update(
+                _tool_messages(call, result),
+                step=state["step"],
+                route="tools" if rest else "model",
+                pending=rest,
+            )
+        try:
+            produced = _invoke_tool_node(tools.node(), [call], context(), parallel=False)
+        except KeyboardInterrupt:
+            updated = _interrupt_turn(
+                [],
+                on_assistant_message=on_assistant_message,
+                on_text_delta=on_text_delta,
+                streamed=False,
+                pending=call,
+                on_tool_result=on_tool_result,
+                tape=tape,
+            )
+            return _message_update(updated, step=state["step"], route="end", pending=[])
+        message = produced[-1]
+        text = message.content if isinstance(getattr(message, "content", ""), str) else str(message.content)
+        result = ToolResult(ok=getattr(message, "status", None) != "error", output=text)
+        _record_tool(
+            call,
+            result,
+            tape=tape,
+            on_tool_result=on_tool_result,
+            duration_ms=elapsed_ms(started),
+        )
+        return _message_update(
+            _tool_messages(call, result),
+            step=state["step"],
+            route="tools" if rest else "model",
+            pending=rest,
+        )
+
+    def run_tool(state: dict) -> dict[str, Any]:
+        """One read-only call. Send schedules several of these in the same step."""
+
+        call = state["call"]
+        started = time.perf_counter()
+        if on_tool_start:
+            on_tool_start(call["toolName"], call["input"])
+        try:
+            produced = _invoke_tool_node(tools.node(), [call], context(), parallel=False)
+        except KeyboardInterrupt:
+            return {
+                "outputs": [
+                    {
+                        "index": state["index"],
+                        "call": call,
+                        "output": INTERRUPTED_MESSAGE,
+                        "ok": False,
+                        "interrupted": True,
+                        "duration_ms": elapsed_ms(started),
+                    }
+                ]
+            }
+        message = produced[-1]
+        text = message.content if isinstance(getattr(message, "content", ""), str) else str(message.content)
+        return {
+            "outputs": [
+                {
+                    "index": state["index"],
+                    "call": call,
+                    "output": text,
+                    "ok": getattr(message, "status", None) != "error",
+                    "interrupted": False,
+                    "duration_ms": elapsed_ms(started),
+                }
+            ]
+        }
+
+    def join_tools(state: TurnState) -> dict[str, Any]:
+        """Write parallel results back in call order, then return to the model."""
+
+        packed = sorted(state.get("outputs") or [], key=lambda item: item["index"])
+        delta: list[ChatMessage] = []
+        interrupted = False
+        for item in packed:
+            call = item["call"]
+            result = ToolResult(ok=bool(item["ok"]), output=str(item["output"]))
+            _record_tool(
+                call,
+                result,
+                tape=tape,
+                on_tool_result=on_tool_result,
+                duration_ms=item.get("duration_ms") if isinstance(item.get("duration_ms"), int) else None,
+            )
+            delta.extend(_tool_messages(call, result))
+            interrupted = interrupted or bool(item["interrupted"])
+        if interrupted:
+            updated = _interrupt_turn(
+                delta,
+                on_assistant_message=on_assistant_message,
+                on_text_delta=on_text_delta,
+                streamed=False,
+                tape=tape,
+            )
+            delta = updated
+        return {
+            "messages": to_langchain_messages(delta),
+            "outputs": None,
+            "pending": [],
+            "step": state["step"],
+            "route": "end" if interrupted else "model",
+        }
+
+    def after_model(state: TurnState):
+        if state["route"] != "tools":
+            return END
+        pending = list(state["pending"])
+        if _can_run_in_parallel(pending):
+            return [Send("run_tool", {"call": call, "index": index}) for index, call in enumerate(pending)]
+        return "tools"
+
+    graph = StateGraph(TurnState)
+    graph.add_node("model", model_node)
+    graph.add_node("tools", tool_node)
+    graph.add_node("run_tool", run_tool)
+    graph.add_node("join_tools", join_tools)
+    graph.add_edge(START, "model")
+    graph.add_conditional_edges("model", after_model, ["tools", END])
+    graph.add_edge("run_tool", "join_tools")
+    graph.add_conditional_edges(
+        "tools",
+        lambda state: state["route"],
+        {"model": "model", "end": END, "tools": "tools"},
+    )
+    graph.add_conditional_edges("join_tools", lambda state: state["route"], {"model": "model", "end": END})
+    return graph.compile(checkpointer=checkpointer)
+
+
+def _invoke_tool_node(node: Any, calls: list[ToolCall], context: Any, *, parallel: bool) -> list:
+    """Execute calls with ToolNode. parallel=False forces one worker."""
+
+    from langchain_core.messages import AIMessage
+    from langgraph.runtime import Runtime
+
+    message = AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": str(call["toolName"]),
+                "args": call["input"] if isinstance(call["input"], dict) else {},
+                "id": str(call["id"]),
+                "type": "tool_call",
+            }
+            for call in calls
+        ],
+    )
+    config: dict[str, Any] = {"configurable": {"__pregel_runtime": Runtime(context=context)}}
+    if not parallel:
+        config["max_concurrency"] = 1
+    from microcode.tools.registry import _invoke_quietly
+
+    result = _invoke_quietly(node, {"messages": [message]}, config)
+    return list(result["messages"])
+
+
+def _can_run_in_parallel(calls: list[ToolCall]) -> bool:
+    if len(calls) < 2:
+        return False
+    from microcode.tools.task import READ_ONLY_TOOLS
+
+    return all(str(call.get("toolName") or "") in READ_ONLY_TOOLS for call in calls)
+
+
+def _tool_messages(call: ToolCall, result: ToolResult) -> list[ChatMessage]:
+    return [
+        tool_call_transcript(call),
+        {
+            "role": "tool_result",
+            "toolUseId": call["id"],
+            "toolName": call["toolName"],
+            "content": result.output,
+            "isError": not result.ok,
+        },
+    ]
+
+
+def _record_tool(
+    call: ToolCall,
+    result: ToolResult,
+    *,
+    tape: TurnTape | None,
+    on_tool_result: Callable[[str, str, bool], None] | None,
+    duration_ms: int | None = None,
+) -> None:
+    if tape is not None:
+        tape.record_tool(
+            name=call["toolName"],
+            tool_input=call["input"],
+            ok=result.ok,
+            output=result.output,
+            duration_ms=duration_ms,
+        )
+    if on_tool_result:
+        on_tool_result(call["toolName"], result.output, not result.ok)
+
+
+def _message_update(
+    delta: list[ChatMessage],
+    *,
+    full: list[ChatMessage] | None = None,
+    step: int,
+    route: str,
+    pending: list | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "messages": _replace_messages(full) if full is not None else to_langchain_messages(delta),
+        "step": step,
+        "route": route,
+    }
+    if pending is not None:
+        payload["pending"] = pending
+    return payload
+
+
+def _replace_messages(messages: list[ChatMessage]) -> list:
+    return [RemoveMessage(id=REMOVE_ALL_MESSAGES), *to_langchain_messages(messages)]

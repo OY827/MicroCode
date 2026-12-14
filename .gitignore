@@ -3,7 +3,13 @@ __pycache__/
 .pytest_cache/
 .venv/
 dist/
+node_modules/
 *.egg-info/
 .temp/
 .env
 .microcode/
+evaluation/results/
+evaluation/work/
+logs/
+# SWE-bench aggregate reports written in the cwd: {model}.{run_id}.json
+/*.*.json

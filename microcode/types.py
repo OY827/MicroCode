@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Literal, Protocol, TypedDict
+from typing import Any, Callable, Literal, NotRequired, Protocol, TypedDict
 
 
 class ChatMessage(TypedDict, total=False):
@@ -19,12 +19,14 @@ class ChatMessage(TypedDict, total=False):
     toolName: str
     input: Any
     isError: bool
+    thinking: list[dict[str, Any]]
 
 
 class ToolCall(TypedDict):
     id: str
     toolName: str
     input: Any
+    thinking: NotRequired[list[dict[str, Any]]]
 
 
 @dataclass(slots=True)
@@ -43,6 +45,7 @@ class AgentStep:
     content: str = ""
     calls: list[ToolCall] = field(default_factory=list)
     usage: TokenUsage | None = None
+    thinking: list[dict[str, Any]] = field(default_factory=list)
 
 
 class ModelAdapter(Protocol):
