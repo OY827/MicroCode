@@ -121,7 +121,7 @@
 - [x] 2.8 在 `tests/test_tool_contract.py` 增加 builtin 名单断言，以及 CLI 会把 MCP 工具加入 registry 的断言。
 - [x] 2.9 运行 `pytest tests/test_tool_contract.py tests/test_mcp.py tests/test_task.py tests/test_explore.py tests/test_web_commands.py tests/test_web_turns.py tests/test_web_server.py tests/test_lc_tools.py`，并运行本父任务中的 CLI 列名命令。
 
-### [ ] 3.0 在执行层加上统一超时，并排除等人时间
+### [x] 3.0 在执行层加上统一超时，并排除等人时间
 
 #### 3.0 Proof Artifact(s)
 
@@ -134,16 +134,16 @@
 
 #### 3.0 Tasks
 
-- [ ] 3.1 在工具执行层为每次调用施加超时，覆盖 `registry.execute()`、默认图路径和 loop 路径。一次回复中的多个只读调用各自计时。
-- [ ] 3.2 对当前没有内部超时的普通工具使用 30 秒默认执行超时。名单与规格一致：`list_files`、`file_tree`、`read_file`、`grep_files`、`find_symbols`、`find_references`、`code_review`、`edit_file`、`patch_file`、`write_file`、`batch_copy`、`batch_move`、`batch_delete`、`todo_write`、`load_skill`。
-- [ ] 3.3 保留已有内部超时和对外 timeout 参数：`run_command` 默认 30 秒上限 120 秒，`test_runner` 默认 60 秒上限 180 秒，`await_job` 默认 120 秒上限 120 秒，`git` 30 秒，`web_fetch` 20 秒，`web_search` 15 秒，MCP 调用 60 秒。
-- [ ] 3.4 为上述已有内部超时的工具增加执行层兜底超时，固定为该工具当前允许的最大内部超时 + 5 秒。内部超时和兜底超时中更早到达的那个生效。
-- [ ] 3.5 `ask_user` 的等待时间不计入执行超时。
-- [ ] 3.6 写文件、跑命令、联网、测试和 git 写操作中的审批等待不计入执行超时。计时只覆盖实际执行时间。超时机制不得跳过审批。
-- [ ] 3.7 `task` 和 `explore` 使用 120 秒执行超时，只计算实际执行时间；子代理内部审批等待不计入。内部工具仍受各自超时约束。父调用执行时间满 120 秒时，该次 `task` 或 `explore` 失败并交回父代理。
-- [ ] 3.8 执行层超时失败时返回 `ok=false`，`output` 使用稳定句式 `{tool_name} timed out after {seconds} seconds.`。超时说明不得包含密钥或环境变量值。
-- [ ] 3.9 新建 `tests/test_tool_timeout.py`。测试可以把时限临时改短以避免真的等待 30/120 秒，但必须断言生产默认值和 5 秒宽限。
-- [ ] 3.10 运行 `pytest tests/test_tool_timeout.py tests/test_tools.py tests/test_command_guard.py tests/test_ask_user.py tests/test_jobs.py tests/test_git.py tests/test_web_fetch.py tests/test_web_search.py tests/test_mcp.py`。
+- [x] 3.1 在工具执行层为每次调用施加超时，覆盖 `registry.execute()`、默认图路径和 loop 路径。一次回复中的多个只读调用各自计时。
+- [x] 3.2 对当前没有内部超时的普通工具使用 30 秒默认执行超时。名单与规格一致：`list_files`、`file_tree`、`read_file`、`grep_files`、`find_symbols`、`find_references`、`code_review`、`edit_file`、`patch_file`、`write_file`、`batch_copy`、`batch_move`、`batch_delete`、`todo_write`、`load_skill`。
+- [x] 3.3 保留已有内部超时和对外 timeout 参数：`run_command` 默认 30 秒上限 120 秒，`test_runner` 默认 60 秒上限 180 秒，`await_job` 默认 120 秒上限 120 秒，`git` 30 秒，`web_fetch` 20 秒，`web_search` 15 秒，MCP 调用 60 秒。
+- [x] 3.4 为上述已有内部超时的工具增加执行层兜底超时，固定为该工具当前允许的最大内部超时 + 5 秒。内部超时和兜底超时中更早到达的那个生效。
+- [x] 3.5 `ask_user` 的等待时间不计入执行超时。
+- [x] 3.6 写文件、跑命令、联网、测试和 git 写操作中的审批等待不计入执行超时。计时只覆盖实际执行时间。超时机制不得跳过审批。
+- [x] 3.7 `task` 和 `explore` 使用 120 秒执行超时，只计算实际执行时间；子代理内部审批等待不计入。内部工具仍受各自超时约束。父调用执行时间满 120 秒时，该次 `task` 或 `explore` 失败并交回父代理。
+- [x] 3.8 执行层超时失败时返回 `ok=false`，`output` 使用稳定句式 `{tool_name} timed out after {seconds} seconds.`。超时说明不得包含密钥或环境变量值。
+- [x] 3.9 新建 `tests/test_tool_timeout.py`。测试可以把时限临时改短以避免真的等待 30/120 秒，但必须断言生产默认值和 5 秒宽限。
+- [x] 3.10 运行 `pytest tests/test_tool_timeout.py tests/test_tools.py tests/test_command_guard.py tests/test_ask_user.py tests/test_jobs.py tests/test_git.py tests/test_web_fetch.py tests/test_web_search.py tests/test_mcp.py`。
 
 ### [ ] 4.0 统一错误收口，并保持现有对外行为
 
