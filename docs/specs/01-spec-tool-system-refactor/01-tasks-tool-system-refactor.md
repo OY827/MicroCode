@@ -98,7 +98,7 @@
 - [x] 1.5 新建 `tests/test_tool_contract.py`，覆盖契约字段、合法注册、拒绝非法对象、未知工具名。
 - [x] 1.6 运行 `pytest tests/test_tool_contract.py tests/test_agent_loop.py tests/test_lc_graph.py`，确认本父任务的证明测试通过。
 
-### [ ] 2.0 让内置工具、测试替身和 MCP 工具都实现 Tool 契约并集中注册
+### [x] 2.0 让内置工具、测试替身和 MCP 工具都实现 Tool 契约并集中注册
 
 #### 2.0 Proof Artifact(s)
 
@@ -111,15 +111,15 @@
 
 #### 2.0 Tasks
 
-- [ ] 2.1 把规格列出的全部内置工具改成实现 Tool 契约，并保持现有工具名、参数 schema、成功/失败文案不变。涉及文件见 Relevant Files 中的 `microcode/tools/*.py`。
-- [ ] 2.2 更新 `microcode/tools/__init__.py`，让 `create_default_tool_registry()`、`create_subagent_tool_registry()`、`create_explore_tool_registry()` 继续装入与现在相同的工具集合。
-- [ ] 2.3 更新 `microcode/tools/bridge.py` 和模型绑定路径，使交给模型的工具名和参数 schema 与现在一致。
-- [ ] 2.4 把测试和回放中的替身工具从 `ToolDefinition` 改为 Tool 契约实现。至少更新：`tests/test_session.py`、`tests/test_turn_tape.py`、`tests/test_sqlite_checkpoint.py`、`tests/test_lc_model.py`、`tests/test_usage.py`、`tests/test_repl.py`、`tests/test_memory.py`、`tests/test_compact.py`、`tests/test_agent_loop.py`、`tests/test_lc_graph.py`、`microcode/agent/fixture.py`、`scripts/demo_turn_tape.py`。
-- [ ] 2.5 修改 `microcode/workspace/mcp.py`，让 MCP 包装工具实现同一 Tool 契约，名称仍为 `mcp__<server>__<tool>`。
-- [ ] 2.6 保持 `microcode/app/main.py` 在 CLI 启动后把 `mcp.tools` 加入该次运行的 registry。
-- [ ] 2.7 保持网页路径不自动连接 MCP：`microcode/server/turns.py` 继续只调用 `create_default_tool_registry()`，`microcode/server/app.py` 继续只列出 MCP 配置。
-- [ ] 2.8 在 `tests/test_tool_contract.py` 增加 builtin 名单断言，以及 CLI 会把 MCP 工具加入 registry 的断言。
-- [ ] 2.9 运行 `pytest tests/test_tool_contract.py tests/test_mcp.py tests/test_task.py tests/test_explore.py tests/test_web_commands.py tests/test_web_turns.py tests/test_web_server.py tests/test_lc_tools.py`，并运行本父任务中的 CLI 列名命令。
+- [x] 2.1 把规格列出的全部内置工具改成实现 Tool 契约，并保持现有工具名、参数 schema、成功/失败文案不变。涉及文件见 Relevant Files 中的 `microcode/tools/*.py`。
+- [x] 2.2 更新 `microcode/tools/__init__.py`，让 `create_default_tool_registry()`、`create_subagent_tool_registry()`、`create_explore_tool_registry()` 继续装入与现在相同的工具集合。
+- [x] 2.3 更新 `microcode/tools/bridge.py` 和模型绑定路径，使交给模型的工具名和参数 schema 与现在一致。
+- [x] 2.4 把测试和回放中的替身工具从 `ToolDefinition` 改为 Tool 契约实现。至少更新：`tests/test_session.py`、`tests/test_turn_tape.py`、`tests/test_sqlite_checkpoint.py`、`tests/test_lc_model.py`、`tests/test_usage.py`、`tests/test_repl.py`、`tests/test_memory.py`、`tests/test_compact.py`、`tests/test_agent_loop.py`、`tests/test_lc_graph.py`、`microcode/agent/fixture.py`、`scripts/demo_turn_tape.py`。
+- [x] 2.5 修改 `microcode/workspace/mcp.py`，让 MCP 包装工具实现同一 Tool 契约，名称仍为 `mcp__<server>__<tool>`。
+- [x] 2.6 保持 `microcode/app/main.py` 在 CLI 启动后把 `mcp.tools` 加入该次运行的 registry。
+- [x] 2.7 保持网页路径不自动连接 MCP：`microcode/server/turns.py` 继续只调用 `create_default_tool_registry()`，`microcode/server/app.py` 继续只列出 MCP 配置。
+- [x] 2.8 在 `tests/test_tool_contract.py` 增加 builtin 名单断言，以及 CLI 会把 MCP 工具加入 registry 的断言。
+- [x] 2.9 运行 `pytest tests/test_tool_contract.py tests/test_mcp.py tests/test_task.py tests/test_explore.py tests/test_web_commands.py tests/test_web_turns.py tests/test_web_server.py tests/test_lc_tools.py`，并运行本父任务中的 CLI 列名命令。
 
 ### [ ] 3.0 在执行层加上统一超时，并排除等人时间
 
