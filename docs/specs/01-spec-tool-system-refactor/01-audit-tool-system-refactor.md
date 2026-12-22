@@ -1,0 +1,29 @@
+# 01-audit-tool-system-refactor.md
+
+## Executive Summary
+
+- Overall Status: PASS
+- Required Gate Failures: 0
+- Flagged Risks: 0
+
+## Gateboard
+
+| Gate | Status | Why it failed (<=10 words) | Exact fix target |
+| --- | --- | --- | --- |
+| Requirement-to-test traceability | PASS |  |  |
+| Proof artifact verifiability | PASS |  |  |
+| Repository standards consistency | PASS |  |  |
+| Open question resolution | PASS |  |  |
+| Regression-risk blind spots | PASS |  |  |
+| Non-goal leakage | PASS |  |  |
+
+## Standards Evidence Table (Required)
+
+| Source File | Read | Standards Extracted | Conflicts |
+| --- | --- | --- | --- |
+| `AGENTS.md` | not found | 无 | none |
+| `README.md` | yes | Python 3.11+；用 `pytest` 回归；写文件和跑命令默认审批；路径限制在工作区内 | none |
+| `CONTRIBUTING.md` | not found | 无 | none |
+| `.github/pull_request_template.md` | not found | 无 | none |
+| `pyproject.toml` | yes | 测试目录为 `tests/`；开发依赖只有 pytest；不新增第三方依赖 | none |
+| `docs/design.md` | yes | 不写 `.env`；路径不得离开工作区；失败工具可从回合记录查看 | none |

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Protocol, runtime_checkable
 
 from langgraph.prebuilt import ToolRuntime
 
@@ -19,6 +19,18 @@ if TYPE_CHECKING:
 class ToolResult:
     ok: bool
     output: str
+
+
+@runtime_checkable
+class Tool(Protocol):
+    """One callable tool: stable name, model-facing text, schema, and run()."""
+
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+
+    def run(self, input_data: Any, context: ToolContext) -> ToolResult:
+        """Validate is the caller's job; return a ToolResult for this invocation."""
 
 
 @dataclass(slots=True)
@@ -156,13 +168,49 @@ Runner = Callable[[Any, ToolContext], ToolResult]
 
 @dataclass(slots=True)
 class ToolDefinition:
-    """Adapter for tests and MCP tools. Built-in tools are @tool functions."""
+    """Concrete Tool used by tests, MCP wrappers, and adapters."""
 
     name: str
     description: str
     input_schema: dict[str, Any]
     validator: Validator
     run: Runner
+
+
+def implements_tool(value: Any) -> bool:
+    """Return True when value exposes the Tool contract."""
+
+    if isinstance(value, ToolDefinition):
+        return True
+    name = getattr(value, "name", None)
+    description = getattr(value, "description", None)
+    schema = getattr(value, "input_schema", None)
+    run = getattr(value, "run", None)
+    return (
+        isinstance(name, str)
+        and bool(name)
+        and isinstance(description, str)
+        and isinstance(schema, dict)
+        and callable(run)
+    )
+
+
+class LangChainToolAdapter:
+    """Wrap a LangChain tool so it satisfies Tool until built-ins are converted."""
+
+    def __init__(self, tool: Any) -> None:
+        self._tool = tool
+        self.name = str(tool.name)
+        self.description = str(tool.description or tool.name)
+        schema = getattr(tool, "args", None) or getattr(tool, "args_schema", None)
+        if isinstance(schema, dict):
+            self.input_schema = schema
+        else:
+            self.input_schema = {"type": "object", "properties": {}}
+
+    def run(self, input_data: Any, context: ToolContext) -> ToolResult:
+        registry = ToolRegistry([self._tool])
+        return registry.execute(self.name, input_data if isinstance(input_data, dict) else {}, context)
 
 
 def fields(**kwargs: Any) -> dict[str, Any]:
@@ -210,21 +258,31 @@ def _tool_error_message(error: Exception) -> str:
 def definition_to_tool(definition: ToolDefinition):
     """Wrap a ToolDefinition so ToolNode can inject ToolRuntime."""
 
+    return tool_to_langchain(definition)
+
+
+def tool_to_langchain(tool_impl: Any):
+    """Wrap a Tool so ToolNode can inject ToolRuntime."""
+
     from langchain_core.tools import tool
+
+    validator = getattr(tool_impl, "validator", None)
+    if not callable(validator):
+        validator = lambda value: value
 
     def runner(runtime: ToolRuntime, **kwargs: Any) -> str:
         return call_tool(
-            definition.name,
+            tool_impl.name,
             fields(**kwargs),
-            definition.validator,
-            definition.run,
+            validator,
+            tool_impl.run,
             runtime.context,
         )
 
-    runner.__name__ = definition.name
-    runner.__doc__ = definition.description
-    schema = definition.input_schema or {"type": "object", "properties": {}}
-    return tool(definition.name, args_schema=schema, description=definition.description)(runner)
+    runner.__name__ = tool_impl.name
+    runner.__doc__ = tool_impl.description
+    schema = tool_impl.input_schema or {"type": "object", "properties": {}}
+    return tool(tool_impl.name, args_schema=schema, description=tool_impl.description)(runner)
 
 
 class ToolRegistry:
@@ -237,7 +295,14 @@ class ToolRegistry:
     def add(self, tool: Any) -> None:
         from langchain_core.tools import BaseTool
 
-        wrapped = tool if isinstance(tool, BaseTool) else definition_to_tool(tool)
+        if isinstance(tool, LangChainToolAdapter):
+            tool = tool._tool
+        if isinstance(tool, BaseTool):
+            wrapped = tool
+        elif implements_tool(tool):
+            wrapped = tool_to_langchain(tool)
+        else:
+            raise TypeError(f"Tool registry rejected object: {type(tool).__name__}")
         self._tools[wrapped.name] = wrapped
         self._node = None
 
