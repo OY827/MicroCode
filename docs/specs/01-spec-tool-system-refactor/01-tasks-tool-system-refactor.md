@@ -81,7 +81,7 @@
 
 ## Tasks
 
-### [~] 1.0 建立统一 Tool 契约，并让 registry 只接受该契约
+### [x] 1.0 建立统一 Tool 契约，并让 registry 只接受该契约
 
 #### 1.0 Proof Artifact(s)
 
