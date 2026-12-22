@@ -177,6 +177,25 @@ class ToolDefinition:
     run: Runner
 
 
+def make_tool(
+    *,
+    name: str,
+    description: str,
+    input_schema: dict[str, Any],
+    validator: Validator,
+    run: Runner,
+) -> ToolDefinition:
+    """Build one built-in Tool from the existing validate/run pair."""
+
+    return ToolDefinition(
+        name=name,
+        description=description,
+        input_schema=input_schema,
+        validator=validator,
+        run=run,
+    )
+
+
 def implements_tool(value: Any) -> bool:
     """Return True when value exposes the Tool contract."""
 
@@ -293,16 +312,11 @@ class ToolRegistry:
             self.add(tool)
 
     def add(self, tool: Any) -> None:
-        from langchain_core.tools import BaseTool
-
         if isinstance(tool, LangChainToolAdapter):
             tool = tool._tool
-        if isinstance(tool, BaseTool):
-            wrapped = tool
-        elif implements_tool(tool):
-            wrapped = tool_to_langchain(tool)
-        else:
+        if not implements_tool(tool):
             raise TypeError(f"Tool registry rejected object: {type(tool).__name__}")
+        wrapped = tool_to_langchain(tool)
         self._tools[wrapped.name] = wrapped
         self._node = None
 

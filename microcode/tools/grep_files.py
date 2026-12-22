@@ -3,10 +3,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from langchain_core.tools import tool
-from langgraph.prebuilt import ToolRuntime
-
-from microcode.tools.registry import ToolResult, call_tool
+from microcode.tools.registry import ToolResult, make_tool
 from microcode.workspace.paths import resolve_tool_path
 
 SKIP_DIRS = {
@@ -91,17 +88,17 @@ def _run(input_data: dict, context) -> ToolResult:
     return ToolResult(ok=True, output=output)
 
 
-@tool
-def grep_files(pattern: str, runtime: ToolRuntime, path: str = ".") -> str:
-    """Search UTF-8 text files under the workspace using a regex pattern."""
-
-    return call_tool(
-        "grep_files",
-        {"pattern": pattern, "path": path},
-        _validate,
-        _run,
-        runtime.context,
-    )
-
-
-grep_files_tool = grep_files
+grep_files_tool = make_tool(
+    name="grep_files",
+    description="Search UTF-8 text files under the workspace using a regex pattern.",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "pattern": {"type": "string"},
+            "path": {"type": "string", "default": "."},
+        },
+        "required": ["pattern"],
+    },
+    validator=_validate,
+    run=_run,
+)

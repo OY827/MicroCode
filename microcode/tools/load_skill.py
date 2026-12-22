@@ -1,10 +1,7 @@
 from __future__ import annotations
 
 from microcode.workspace.skills import load_skill as read_skill
-from langchain_core.tools import tool
-from langgraph.prebuilt import ToolRuntime
-
-from microcode.tools.registry import ToolResult, call_tool
+from microcode.tools.registry import ToolResult, make_tool
 
 
 def _validate(input_data: dict) -> dict:
@@ -31,11 +28,17 @@ def _run(input_data: dict, context) -> ToolResult:
     )
 
 
-@tool
-def load_skill(name: str, runtime: ToolRuntime) -> str:
-    """Load a local SKILL.md by name from .microcode/skills/<name>/SKILL.md. Use when a listed skill matches the current task."""
-
-    return call_tool("load_skill", {"name": name}, _validate, _run, runtime.context)
-
-
-load_skill_tool = load_skill
+load_skill_tool = make_tool(
+    name="load_skill",
+    description=(
+        "Load a local SKILL.md by name from .microcode/skills/<name>/SKILL.md. "
+        "Use when a listed skill matches the current task."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+        "required": ["name"],
+    },
+    validator=_validate,
+    run=_run,
+)

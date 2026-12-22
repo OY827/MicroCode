@@ -6,10 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from langchain_core.tools import tool
-from langgraph.prebuilt import ToolRuntime
-
-from microcode.tools.registry import ToolResult, call_tool, fields
+from microcode.tools.registry import ToolResult, make_tool
 from microcode.tools.list_files import SKIP_NAMES
 from microcode.workspace.paths import relative_workspace_path, resolve_tool_path
 
@@ -218,23 +215,22 @@ def _run(input_data: dict, context) -> ToolResult:
     return ToolResult(ok=completed.returncode == 0, output=report)
 
 
-@tool
-def test_runner(
-    runtime: ToolRuntime,
-    path: str = ".",
-    framework: str = "auto",
-    pattern: str | None = None,
-    timeout: int = DEFAULT_TIMEOUT,
-) -> str:
-    """Discover and run Python tests in the workspace (pytest if available, else unittest). Returns pass/fail counts and failure names. Use this after code changes instead of guessing a pytest command. Use run_command for non-test scripts."""
-
-    return call_tool(
-        "test_runner",
-        fields(path=path, framework=framework, pattern=pattern, timeout=timeout),
-        _validate,
-        _run,
-        runtime.context,
-    )
-
-
-test_runner_tool = test_runner
+test_runner_tool = make_tool(
+    name="test_runner",
+    description=(
+        "Discover and run Python tests in the workspace (pytest if available, else unittest). "
+        "Returns pass/fail counts and failure names. Use this after code changes instead of "
+        "guessing a pytest command. Use run_command for non-test scripts."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "default": "."},
+            "framework": {"type": "string", "default": "auto"},
+            "pattern": {"type": ["string", "null"], "default": None},
+            "timeout": {"type": "integer", "default": DEFAULT_TIMEOUT},
+        },
+    },
+    validator=_validate,
+    run=_run,
+)

@@ -2,10 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from langchain_core.tools import tool
-from langgraph.prebuilt import ToolRuntime
-
-from microcode.tools.registry import ToolResult, call_tool
+from microcode.tools.registry import ToolResult, make_tool
 from microcode.workspace.paths import resolve_tool_path
 
 SKIP_NAMES = {".git", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".env", ".microcode"}
@@ -34,11 +31,13 @@ def _run(input_data: dict, context) -> ToolResult:
     return ToolResult(ok=True, output="\n".join(lines[:200]) if lines else "(empty)")
 
 
-@tool
-def list_files(runtime: ToolRuntime, path: str = ".") -> str:
-    """List files and directories relative to the workspace root."""
-
-    return call_tool("list_files", {"path": path}, _validate, _run, runtime.context)
-
-
-list_files_tool = list_files
+list_files_tool = make_tool(
+    name="list_files",
+    description="List files and directories relative to the workspace root.",
+    input_schema={
+        "type": "object",
+        "properties": {"path": {"type": "string", "default": "."}},
+    },
+    validator=_validate,
+    run=_run,
+)

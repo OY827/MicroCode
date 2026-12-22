@@ -6,10 +6,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from langchain_core.tools import tool
-from langgraph.prebuilt import ToolRuntime
-
-from microcode.tools.registry import ToolResult, call_tool
+from microcode.tools.registry import ToolResult, make_tool
 
 SEARCH_URL = "https://html.duckduckgo.com/html/"
 DEFAULT_RESULTS = 5
@@ -110,17 +107,21 @@ def _run(input_data: dict, context) -> ToolResult:
     return ToolResult(ok=True, output=_format_results(query, results))
 
 
-@tool
-def web_search(query: str, runtime: ToolRuntime, num_results: int = DEFAULT_RESULTS) -> str:
-    """Search the public web and return titles, URLs, and short snippets. No API key required. Use web_fetch to read a specific result URL. Prefer grep_files and read_file for questions about this repository."""
-
-    return call_tool(
-        "web_search",
-        {"query": query, "num_results": num_results},
-        _validate,
-        _run,
-        runtime.context,
-    )
-
-
-web_search_tool = web_search
+web_search_tool = make_tool(
+    name="web_search",
+    description=(
+        "Search the public web and return titles, URLs, and short snippets. No API key required. "
+        "Use web_fetch to read a specific result URL. Prefer grep_files and read_file for "
+        "questions about this repository."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "query": {"type": "string"},
+            "num_results": {"type": "integer", "default": DEFAULT_RESULTS},
+        },
+        "required": ["query"],
+    },
+    validator=_validate,
+    run=_run,
+)

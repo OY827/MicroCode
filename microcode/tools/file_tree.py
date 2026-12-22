@@ -2,10 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from langchain_core.tools import tool
-from langgraph.prebuilt import ToolRuntime
-
-from microcode.tools.registry import ToolResult, call_tool
+from microcode.tools.registry import ToolResult, make_tool
 from microcode.tools.list_files import SKIP_NAMES
 from microcode.workspace.paths import resolve_tool_path
 
@@ -75,21 +72,19 @@ def _run(input_data: dict, context) -> ToolResult:
     return ToolResult(ok=True, output="\n".join(lines))
 
 
-@tool
-def file_tree(
-    runtime: ToolRuntime,
-    path: str = ".",
-    max_depth: int = DEFAULT_DEPTH,
-) -> str:
-    """Show a limited-depth directory tree. Use this to see structure; use list_files for a single folder and read_file for contents."""
-
-    return call_tool(
-        "file_tree",
-        {"path": path, "max_depth": max_depth},
-        _validate,
-        _run,
-        runtime.context,
-    )
-
-
-file_tree_tool = file_tree
+file_tree_tool = make_tool(
+    name="file_tree",
+    description=(
+        "Show a limited-depth directory tree. Use this to see structure; "
+        "use list_files for a single folder and read_file for contents."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "default": "."},
+            "max_depth": {"type": "integer", "default": DEFAULT_DEPTH},
+        },
+    },
+    validator=_validate,
+    run=_run,
+)

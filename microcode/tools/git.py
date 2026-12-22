@@ -5,10 +5,7 @@ import subprocess
 from pathlib import Path
 
 from microcode.workspace.edit import PROTECTED_NAMES
-from langchain_core.tools import tool
-from langgraph.prebuilt import ToolRuntime
-
-from microcode.tools.registry import ToolResult, call_tool, fields
+from microcode.tools.registry import ToolResult, make_tool
 from microcode.workspace.paths import relative_workspace_path, resolve_tool_path
 
 ACTIONS = ("status", "diff", "log", "add", "commit")
@@ -199,24 +196,25 @@ def _run(input_data: dict, context) -> ToolResult:
         return ToolResult(ok=False, output="git command timed out.")
 
 
-@tool
-def git(
-    action: str,
-    runtime: ToolRuntime,
-    message: str = "",
-    paths: list[str] | None = None,
-    path: str | None = None,
-    max_lines: int = DEFAULT_MAX_LINES,
-) -> str:
-    """Inspect, stage, or commit the workspace git repo. status and log are read-only; diff shows staged and unstaged patches; add stages listed paths (no flags); commit requires staged files and user approval. Use run_command for other git verbs such as push."""
-
-    return call_tool(
-        "git",
-        fields(action=action, message=message, paths=paths, path=path, max_lines=max_lines),
-        _validate,
-        _run,
-        runtime.context,
-    )
-
-
-git_tool = git
+git_tool = make_tool(
+    name="git",
+    description=(
+        "Inspect, stage, or commit the workspace git repo. status and log are read-only; "
+        "diff shows staged and unstaged patches; add stages listed paths (no flags); "
+        "commit requires staged files and user approval. Use run_command for other git "
+        "verbs such as push."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "action": {"type": "string"},
+            "message": {"type": "string", "default": ""},
+            "paths": {"type": ["array", "null"], "items": {"type": "string"}, "default": None},
+            "path": {"type": ["string", "null"], "default": None},
+            "max_lines": {"type": "integer", "default": DEFAULT_MAX_LINES},
+        },
+        "required": ["action"],
+    },
+    validator=_validate,
+    run=_run,
+)

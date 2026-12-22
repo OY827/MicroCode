@@ -5,10 +5,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from langchain_core.tools import tool
-from langgraph.prebuilt import ToolRuntime
-
-from microcode.tools.registry import ToolResult, call_tool, fields
+from microcode.tools.registry import ToolResult, make_tool
 from microcode.tools.list_files import SKIP_NAMES
 from microcode.workspace.paths import relative_workspace_path, resolve_tool_path
 
@@ -192,41 +189,39 @@ def _validate_find_references(input_data: dict) -> dict:
     return {"name": name.strip(), "path": input_data.get("path", ".")}
 
 
-@tool
-def find_symbols(
-    runtime: ToolRuntime,
-    path: str = ".",
-    name: str | None = None,
-    symbol_type: str = "all",
-) -> str:
-    """Find Python function and class definitions via AST (not text search). Optional name filters to one identifier. Comments and strings are ignored."""
-
-    return call_tool(
-        "find_symbols",
-        fields(path=path, name=name, symbol_type=symbol_type),
-        _validate_find_symbols,
-        _run_find_symbols,
-        runtime.context,
-    )
-
-
-@tool
-def find_references(
-    name: str,
-    runtime: ToolRuntime,
-    symbol_name: str | None = None,
-    path: str = ".",
-) -> str:
-    """Find Python definitions and identifier uses of a name via AST. Does not match the name inside comments or string literals. Use find_symbols first to locate a definition."""
-
-    return call_tool(
-        "find_references",
-        fields(name=name, symbol_name=symbol_name, path=path),
-        _validate_find_references,
-        _run_find_references,
-        runtime.context,
-    )
-
-
-find_symbols_tool = find_symbols
-find_references_tool = find_references
+find_symbols_tool = make_tool(
+    name="find_symbols",
+    description=(
+        "Find Python function and class definitions via AST (not text search). "
+        "Optional name filters to one identifier. Comments and strings are ignored."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "default": "."},
+            "name": {"type": ["string", "null"], "default": None},
+            "symbol_type": {"type": "string", "default": "all"},
+        },
+    },
+    validator=_validate_find_symbols,
+    run=_run_find_symbols,
+)
+find_references_tool = make_tool(
+    name="find_references",
+    description=(
+        "Find Python definitions and identifier uses of a name via AST. "
+        "Does not match the name inside comments or string literals. "
+        "Use find_symbols first to locate a definition."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "symbol_name": {"type": ["string", "null"], "default": None},
+            "path": {"type": "string", "default": "."},
+        },
+        "required": ["name"],
+    },
+    validator=_validate_find_references,
+    run=_run_find_references,
+)

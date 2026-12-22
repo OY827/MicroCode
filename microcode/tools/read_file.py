@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-from langchain_core.tools import tool
-from langgraph.prebuilt import ToolRuntime
-
-from microcode.tools.registry import ToolResult, call_tool
+from microcode.tools.registry import ToolResult, make_tool
 from microcode.workspace.paths import resolve_tool_path
 
 DEFAULT_READ_LIMIT = 8000
@@ -52,22 +49,18 @@ def _run(input_data: dict, context) -> ToolResult:
     return ToolResult(ok=True, output=header + chunk)
 
 
-@tool
-def read_file(
-    path: str,
-    runtime: ToolRuntime,
-    offset: int = 0,
-    limit: int = DEFAULT_READ_LIMIT,
-) -> str:
-    """Read a UTF-8 text file relative to the workspace root."""
-
-    return call_tool(
-        "read_file",
-        {"path": path, "offset": offset, "limit": limit},
-        _validate,
-        _run,
-        runtime.context,
-    )
-
-
-read_file_tool = read_file
+read_file_tool = make_tool(
+    name="read_file",
+    description="Read a UTF-8 text file relative to the workspace root.",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+            "offset": {"type": "integer", "default": 0},
+            "limit": {"type": "integer", "default": DEFAULT_READ_LIMIT},
+        },
+        "required": ["path"],
+    },
+    validator=_validate,
+    run=_run,
+)

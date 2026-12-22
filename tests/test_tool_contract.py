@@ -80,3 +80,75 @@ def test_unknown_tool_name_returns_unknown_tool_message() -> None:
     result = registry.execute("missing", {}, ToolContext(cwd="."))
     assert not result.ok
     assert result.output == "Unknown tool: missing"
+
+
+BUILTIN_TOOL_NAMES = {
+    "list_files",
+    "file_tree",
+    "read_file",
+    "grep_files",
+    "find_symbols",
+    "find_references",
+    "code_review",
+    "edit_file",
+    "patch_file",
+    "write_file",
+    "batch_copy",
+    "batch_move",
+    "batch_delete",
+    "git",
+    "run_command",
+    "test_runner",
+    "await_job",
+    "todo_write",
+    "ask_user",
+    "web_fetch",
+    "web_search",
+    "load_skill",
+    "explore",
+    "task",
+}
+
+
+def test_builtin_registry_lists_spec_tool_names() -> None:
+    from microcode.tools import create_default_tool_registry
+    from microcode.tools.registry import implements_tool
+    from microcode.tools.list_files import list_files_tool
+
+    assert implements_tool(list_files_tool)
+    names = {tool.name for tool in create_default_tool_registry().list()}
+    assert names == BUILTIN_TOOL_NAMES
+
+
+def test_mcp_cli_adds_connected_tools_to_registry(tmp_path) -> None:
+    import sys
+    from pathlib import Path
+
+    from microcode.tools import create_default_tool_registry
+    from microcode.tools.registry import implements_tool
+    from microcode.workspace.mcp import connect_mcp
+
+    fake_server = Path(__file__).resolve().parent / "fake_mcp_server.py"
+    tools = create_default_tool_registry()
+    bundle = connect_mcp(
+        str(tmp_path),
+        {
+            "fake": {
+                "command": sys.executable,
+                "args": ["-u", str(fake_server)],
+                "protocol": "newline-json",
+            }
+        },
+    )
+    try:
+        assert bundle.tools
+        for tool in bundle.tools:
+            assert implements_tool(tool)
+            tools.add(tool)
+        found = tools.find("mcp__fake__echo")
+        assert found is not None
+        result = tools.execute("mcp__fake__echo", {"text": "hi"}, ToolContext(cwd=str(tmp_path)))
+        assert result.ok
+        assert "echo:hi" in result.output
+    finally:
+        bundle.close()

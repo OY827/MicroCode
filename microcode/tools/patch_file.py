@@ -1,10 +1,7 @@
 from __future__ import annotations
 
 from microcode.workspace.edit import apply_file_change, load_text_file
-from langchain_core.tools import tool
-from langgraph.prebuilt import ToolRuntime
-
-from microcode.tools.registry import ToolResult, call_tool
+from microcode.tools.registry import ToolResult, make_tool
 from microcode.workspace.paths import resolve_tool_path
 
 
@@ -83,17 +80,21 @@ def _run(input_data: dict, context) -> ToolResult:
     )
 
 
-@tool
-def patch_file(path: str, replacements: list[dict], runtime: ToolRuntime) -> str:
-    """Apply multiple exact substring replacements to one UTF-8 file in a single write. Each search must match once unless that hunk sets replace_all. If any hunk fails, the file is left unchanged."""
-
-    return call_tool(
-        "patch_file",
-        {"path": path, "replacements": replacements},
-        _validate,
-        _run,
-        runtime.context,
-    )
-
-
-patch_file_tool = patch_file
+patch_file_tool = make_tool(
+    name="patch_file",
+    description=(
+        "Apply multiple exact substring replacements to one UTF-8 file in a single write. "
+        "Each search must match once unless that hunk sets replace_all. "
+        "If any hunk fails, the file is left unchanged."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+            "replacements": {"type": "array", "items": {"type": "object"}},
+        },
+        "required": ["path", "replacements"],
+    },
+    validator=_validate,
+    run=_run,
+)

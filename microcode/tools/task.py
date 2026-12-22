@@ -2,10 +2,7 @@ from __future__ import annotations
 
 from typing import TypedDict
 
-from langchain_core.tools import tool
-from langgraph.prebuilt import ToolRuntime
-
-from microcode.tools.registry import ToolResult, call_tool, fields
+from microcode.tools.registry import ToolResult, make_tool
 
 READ_ONLY_TOOLS = frozenset(
     {"list_files", "file_tree", "read_file", "grep_files", "find_symbols", "find_references"}
@@ -137,18 +134,22 @@ def _run(input_data: dict, context) -> ToolResult:
     return run_subagent(input_data["agent_type"], input_data["prompt"], context)
 
 
-@tool
-def task(
-    runtime: ToolRuntime,
-    description: str = "",
-    prompt: str | None = None,
-    agent_type: str = "general",
-    task_prompt: str | None = None,
-) -> str:
-    """Spawn an isolated sub-agent and get back only its final summary. Use explore for a fast read-only search, plan for a thorough read-only analysis, or general for a multi-step change that should not fill the parent conversation."""
-
-    raw = fields(description=description, prompt=prompt, agent_type=agent_type, task=task_prompt)
-    return call_tool("task", raw, _validate, _run, runtime.context)
-
-
-task_tool = task
+task_tool = make_tool(
+    name="task",
+    description=(
+        "Spawn an isolated sub-agent and get back only its final summary. "
+        "Use explore for a fast read-only search, plan for a thorough read-only analysis, "
+        "or general for a multi-step change that should not fill the parent conversation."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "description": {"type": "string", "default": ""},
+            "prompt": {"type": ["string", "null"], "default": None},
+            "agent_type": {"type": "string", "default": "general"},
+            "task_prompt": {"type": ["string", "null"], "default": None},
+        },
+    },
+    validator=_validate,
+    run=_run,
+)
