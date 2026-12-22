@@ -64,6 +64,7 @@ def run_graph_turn(
     permission_mode: str = "ask",
     tape: TurnTape | None = None,
     thread_id: str | None = None,
+    timeout_scope: Any = None,
 ) -> list[ChatMessage]:
     """One user turn on a LangGraph. Nodes return only new messages.
 
@@ -93,6 +94,7 @@ def run_graph_turn(
         usage=usage,
         permission_mode=permission_mode,
         tape=tape,
+        timeout_scope=timeout_scope,
     )
     # One serial tool call is one step, so the cap covers a batch rather than a single tools node.
     limit = max(max_steps * 32 + 32, 100)
@@ -222,6 +224,7 @@ def compile_turn_graph(
     usage: Any = None,
     permission_mode: str = "ask",
     tape: TurnTape | None = None,
+    timeout_scope: Any = None,
     checkpointer: Any = None,
 ):
     """Compile the model/tool graph. Sub-agents invoke their own copy."""
@@ -245,6 +248,7 @@ def compile_turn_graph(
             on_tool_start=on_tool_start,
             on_tool_result=on_tool_result,
             tape=tape,
+            timeout_scope=timeout_scope,
         )
 
     def model_node(state: TurnState) -> dict[str, Any]:

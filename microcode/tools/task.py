@@ -116,6 +116,7 @@ def run_subagent(agent_type: str, prompt: str, context) -> ToolResult:
         jobs=None if read_only else context.jobs,
         permission_mode="read" if read_only else getattr(context, "permission_mode", "ask"),
         tape=nested_tape,
+        timeout_scope=getattr(context, "timeout_scope", None),
     )
     summary = _last_assistant(nested)
     if not summary:

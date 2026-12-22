@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Protocol, runtime_checkable
 
 from langgraph.prebuilt import ToolRuntime
 
@@ -75,6 +77,7 @@ class ToolContext:
     on_tool_result: Callable[[str, str, bool], None] | None = None
     permission_mode: str = "ask"
     tape: TurnTape | None = None
+    timeout_scope: Any = None
 
     def approve(self, summary: str, *, kind: Kind | None = None, key: str | None = None) -> bool:
         """Return True when the user allows a write or command. None means auto-approve."""
@@ -91,7 +94,8 @@ class ToolContext:
         if self.on_approve is None:
             return True
         started = time.perf_counter()
-        decision = self.on_approve(summary)
+        with self._timeout_wait():
+            decision = self.on_approve(summary)
         self._record_wait("approval", started)
         allowed, remember = parse_decision(decision)
         if allowed and remember and self.permissions is not None and kind and key:
@@ -124,12 +128,13 @@ class ToolContext:
         if self.permissions is not None and kind and key and self.permissions.is_allowed(kind, key):
             return proposed
         started = time.perf_counter()
-        if self.on_revise_write is not None:
-            decision = self.on_revise_write(path, proposed, preview)
-        elif self.on_approve is None:
-            return proposed
-        else:
-            decision = self.on_approve(f"Write {path}?\n{preview}")
+        with self._timeout_wait():
+            if self.on_revise_write is not None:
+                decision = self.on_revise_write(path, proposed, preview)
+            elif self.on_approve is None:
+                return proposed
+            else:
+                decision = self.on_approve(f"Write {path}?\n{preview}")
         self._record_wait("approval", started)
         content, remember = interpret_write_decision(decision, proposed)
         if content is not None and remember and self.permissions is not None and kind and key:
@@ -150,9 +155,21 @@ class ToolContext:
         if self.on_ask_user is None:
             return None
         started = time.perf_counter()
-        answer = self.on_ask_user(question)
+        with self._timeout_wait():
+            answer = self.on_ask_user(question)
         self._record_wait("ask", started)
         return answer
+
+    @contextmanager
+    def _timeout_wait(self) -> Iterator[None]:
+        scope = self.timeout_scope
+        if scope is not None:
+            scope.begin_wait()
+        try:
+            yield
+        finally:
+            if scope is not None:
+                scope.end_wait()
 
     def _record_wait(self, reason: str, started: float) -> None:
         if self.tape is None:
@@ -238,6 +255,136 @@ def fields(**kwargs: Any) -> dict[str, Any]:
     return {key: value for key, value in kwargs.items() if value is not None}
 
 
+DEFAULT_TOOL_TIMEOUT_SECONDS = 30.0
+SUBAGENT_TIMEOUT_SECONDS = 120.0
+TIMEOUT_GRACE_SECONDS = 5.0
+MCP_INTERNAL_TIMEOUT_SECONDS = 60.0
+INTERNAL_TIMEOUT_LIMITS = {
+    "run_command": 120.0,
+    "test_runner": 180.0,
+    "await_job": 120.0,
+    "git": 30.0,
+    "web_fetch": 20.0,
+    "web_search": 15.0,
+}
+
+
+def execution_timeout_seconds(name: str) -> float:
+    """Return the execution-layer timeout for one tool call."""
+
+    if name in {"task", "explore"}:
+        return float(SUBAGENT_TIMEOUT_SECONDS)
+    if name.startswith("mcp__"):
+        return float(MCP_INTERNAL_TIMEOUT_SECONDS) + float(TIMEOUT_GRACE_SECONDS)
+    if name in INTERNAL_TIMEOUT_LIMITS:
+        return float(INTERNAL_TIMEOUT_LIMITS[name]) + float(TIMEOUT_GRACE_SECONDS)
+    return float(DEFAULT_TOOL_TIMEOUT_SECONDS)
+
+
+def timeout_message(name: str, seconds: float) -> str:
+    """Stable timeout text. Only the tool name and limit are included."""
+
+    rounded = round(float(seconds), 3)
+    shown = str(int(rounded)) if rounded.is_integer() else str(rounded)
+    return f"{name} timed out after {shown} seconds."
+
+
+class TimeoutClock:
+    """One call's execution clock. Wait time is excluded from elapsed."""
+
+    def __init__(self, limit: float) -> None:
+        self.limit = limit
+        self._lock = threading.Lock()
+        self._started = time.perf_counter()
+        self._waited = 0.0
+        self._wait_started: float | None = None
+
+    def begin_wait(self) -> None:
+        with self._lock:
+            if self._wait_started is None:
+                self._wait_started = time.perf_counter()
+
+    def end_wait(self) -> None:
+        with self._lock:
+            if self._wait_started is not None:
+                self._waited += time.perf_counter() - self._wait_started
+                self._wait_started = None
+
+    def expired(self) -> bool:
+        with self._lock:
+            now = time.perf_counter()
+            waiting = 0.0 if self._wait_started is None else now - self._wait_started
+            elapsed = now - self._started - self._waited - waiting
+            return elapsed >= self.limit
+
+
+class TimeoutScope:
+    """Clock stack shared by a parent tool call and nested sub-agent calls."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._clocks: list[TimeoutClock] = []
+
+    def push(self, limit: float) -> TimeoutClock:
+        clock = TimeoutClock(limit)
+        with self._lock:
+            self._clocks.append(clock)
+        return clock
+
+    def pop(self, clock: TimeoutClock) -> None:
+        with self._lock:
+            if clock in self._clocks:
+                self._clocks.remove(clock)
+
+    def begin_wait(self) -> None:
+        with self._lock:
+            clocks = list(self._clocks)
+        for clock in clocks:
+            clock.begin_wait()
+
+    def end_wait(self) -> None:
+        with self._lock:
+            clocks = list(self._clocks)
+        for clock in clocks:
+            clock.end_wait()
+
+
+def _ensure_timeout_scope(context: Any) -> TimeoutScope | None:
+    if context is None:
+        return None
+    scope = getattr(context, "timeout_scope", None)
+    if isinstance(scope, TimeoutScope):
+        return scope
+    scope = TimeoutScope()
+    try:
+        context.timeout_scope = scope
+    except Exception:
+        return None
+    return scope
+
+
+def _run_with_timeout(name: str, seconds: float, clock: TimeoutClock, body: Callable[[], str]) -> str:
+    from langchain_core.tools import ToolException
+
+    box: dict[str, Any] = {}
+
+    def worker() -> None:
+        try:
+            box["value"] = body()
+        except BaseException as error:  # noqa: BLE001
+            box["error"] = error
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    while thread.is_alive():
+        if clock.expired():
+            raise ToolException(timeout_message(name, seconds))
+        thread.join(0.02)
+    if "error" in box:
+        raise box["error"]
+    return str(box.get("value", ""))
+
+
 def call_tool(
     name: str,
     raw: dict[str, Any],
@@ -249,21 +396,33 @@ def call_tool(
 
     from langchain_core.tools import ToolException
 
+    def body() -> str:
+        try:
+            parsed = validate(raw)
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except Exception as error:
+            raise ToolException(f"{name} error: {error}") from error
+        try:
+            result = run(parsed, context)
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except Exception as error:
+            raise ToolException(f"{name} error: {error}") from error
+        if not result.ok:
+            raise ToolException(result.output)
+        return result.output
+
+    timeout = execution_timeout_seconds(name)
+    scope = _ensure_timeout_scope(context)
+    clock = scope.push(timeout) if scope is not None else None
     try:
-        parsed = validate(raw)
-    except (KeyboardInterrupt, SystemExit):
-        raise
-    except Exception as error:
-        raise ToolException(f"{name} error: {error}") from error
-    try:
-        result = run(parsed, context)
-    except (KeyboardInterrupt, SystemExit):
-        raise
-    except Exception as error:
-        raise ToolException(f"{name} error: {error}") from error
-    if not result.ok:
-        raise ToolException(result.output)
-    return result.output
+        if clock is None:
+            return body()
+        return _run_with_timeout(name, timeout, clock, body)
+    finally:
+        if scope is not None and clock is not None:
+            scope.pop(clock)
 
 
 def _tool_error_message(error: Exception) -> str:
