@@ -101,6 +101,10 @@ def test_tools_wait_for_complete_streamed_response() -> None:
         def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
             raise AssertionError("stream path should be used")
 
+        async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
+            for chunk in self._stream(messages, stop=stop, run_manager=run_manager, **kwargs):
+                yield chunk
+
         def _stream(self, messages, stop=None, run_manager=None, **kwargs):
             yield ChatGenerationChunk(
                 message=AIMessageChunk(
@@ -145,6 +149,14 @@ def test_tools_wait_for_complete_streamed_response() -> None:
             replies["n"] += 1
             if replies["n"] == 1:
                 return adapter.next(messages, on_text_delta=on_text_delta, on_thinking_delta=on_thinking_delta)
+            return AgentStep(type="assistant", content="done")
+
+        async def anext(self, messages, on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+            replies["n"] += 1
+            if replies["n"] == 1:
+                return await adapter.anext(
+                    messages, on_text_delta=on_text_delta, on_thinking_delta=on_thinking_delta
+                )
             return AgentStep(type="assistant", content="done")
 
     messages, _events = _collect(OnceThenDone(), tools=tools)

@@ -3,8 +3,11 @@ from __future__ import annotations
 import os
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from microcode.agent.cancel import TurnCancelled
 
 MAX_OUTPUT_CHARS = 8000
 
@@ -45,7 +48,7 @@ class Job:
         if self.proc.poll() is not None:
             self._harvest()
 
-    def collect(self, timeout: int) -> tuple[bool, str]:
+    def collect(self, timeout: int, *, cancel=None, on_output=None) -> tuple[bool, str]:
         """Wait up to timeout seconds. Returns (finished, text)."""
 
         self.refresh()
@@ -53,17 +56,26 @@ class Job:
             return True, format_command_output(self.stdout, self.stderr, self.returncode)
         if self.proc is None:
             return True, f"Job {self.id} has no process."
-        try:
-            self.proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            return False, f"still running: {self.id}\n{self.command}"
-        self._harvest()
-        assert self.returncode is not None
-        return True, format_command_output(self.stdout, self.stderr, self.returncode)
+        offsets = {"stdout": 0, "stderr": 0}
+        deadline = time.monotonic() + float(timeout)
+        while True:
+            self._emit_new_output(offsets, on_output)
+            if cancel is not None and getattr(cancel, "is_cancelled", lambda: False)():
+                self.kill()
+                raise TurnCancelled()
+            self.refresh()
+            if self.returncode is not None:
+                self._emit_new_output(offsets, on_output)
+                return True, format_command_output(self.stdout, self.stderr, self.returncode)
+            if time.monotonic() >= deadline:
+                return False, f"still running: {self.id}\n{self.command}"
+            time.sleep(0.05)
 
     def kill(self) -> None:
         if self.proc is not None and self.proc.poll() is None:
-            _stop_process(self.proc)
+            from microcode.tools.process import stop_process
+
+            stop_process(self.proc)
         if self.returncode is None and self.proc is not None:
             self._harvest()
         else:
@@ -100,6 +112,14 @@ class Job:
                 path.unlink(missing_ok=True)
             except OSError:
                 pass
+
+    def _emit_new_output(self, offsets: dict[str, int], on_output) -> None:
+        if on_output is None:
+            return
+        for stream, path in (("stdout", self.stdout_path), ("stderr", self.stderr_path)):
+            chunk, offsets[stream] = _read_new(path, offsets[stream])
+            if chunk:
+                on_output(chunk)
 
 
 @dataclass
@@ -177,18 +197,11 @@ def _read_text(path: Path) -> str:
         return ""
 
 
-def _stop_process(proc: subprocess.Popen) -> None:
-    if proc.poll() is not None:
-        return
-    if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-            capture_output=True,
-            check=False,
-        )
-    else:
-        proc.kill()
+def _read_new(path: Path, offset: int) -> tuple[str, int]:
     try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        proc.kill()
+        data = path.read_bytes()
+    except OSError:
+        return "", offset
+    if len(data) <= offset:
+        return "", offset
+    return data[offset:].decode("utf-8", errors="replace"), len(data)

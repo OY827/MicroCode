@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -105,8 +107,15 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
     """App bound to one workspace. A turn calls the model only after POST /turns."""
 
     root = str(Path(cwd).resolve())
-    app = FastAPI(title="microcode-web")
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.loop = asyncio.get_running_loop()
+        yield
+
+    app = FastAPI(title="microcode-web", lifespan=lifespan)
     app.state.cwd = root
+    app.state.loop = None
     app.state.mock = mock
     app.state.turns = {}
     app.state.active_turns = {}
@@ -130,35 +139,41 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
         return build_readiness_report().to_dict()
 
     @app.get("/api/tree", response_model=None)
-    def workspace_tree(path: str = ".") -> dict | JSONResponse:
-        directory = _tree_directory(root, path)
+    async def workspace_tree(path: str = ".") -> dict | JSONResponse:
+        directory = await asyncio.to_thread(_tree_directory, root, path)
         if isinstance(directory, JSONResponse):
             return directory
         try:
-            listed = _tree_entries(root, directory)
+            listed = await asyncio.to_thread(_tree_entries, root, directory)
         except OSError as error:
             return JSONResponse(status_code=400, content={"error": str(error)})
         return {"path": "." if path.strip() in {"", "."} else path, **listed}
 
     @app.get("/api/file", response_model=None)
-    def read_file(path: str) -> dict | JSONResponse:
+    async def read_file(path: str) -> dict | JSONResponse:
         target = _workspace_file(root, path)
         if target is None:
             return JSONResponse(status_code=400, content={"error": f"Path escapes workspace: {path}"})
-        if not target.is_file():
+        exists = await asyncio.to_thread(target.is_file)
+        if not exists:
             return JSONResponse(status_code=404, content={"error": f"File not found: {path}"})
-        return {"path": path, "content": target.read_text(encoding="utf-8", errors="replace")}
+        content = await asyncio.to_thread(target.read_text, encoding="utf-8", errors="replace")
+        return {"path": path, "content": content}
 
     @app.put("/api/file", response_model=None)
-    def write_file(payload: dict) -> dict | JSONResponse:
+    async def write_file(payload: dict) -> dict | JSONResponse:
         if not isinstance(payload, dict) or not isinstance(payload.get("content"), str):
             return JSONResponse(status_code=400, content={"error": "content is required"})
         path = str(payload.get("path", ""))
         target = _workspace_file(root, path)
         if target is None:
             return JSONResponse(status_code=400, content={"error": f"Path escapes workspace: {path}"})
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(payload["content"], encoding="utf-8")
+
+        def _write() -> None:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(payload["content"], encoding="utf-8")
+
+        await asyncio.to_thread(_write)
         return {"path": path, "saved": True}
 
     @app.get("/api/commands")
@@ -259,14 +274,15 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
         return {"deleted": session_id}
 
     @app.post("/api/sessions/{session_id}/turns", status_code=202, response_model=None)
-    def post_turn(session_id: str, payload: dict) -> dict | JSONResponse:
+    async def post_turn(session_id: str, payload: dict) -> dict | JSONResponse:
+        app.state.loop = asyncio.get_running_loop()
         text = payload.get("text") if isinstance(payload, dict) else None
         if not isinstance(text, str) or not text.strip():
             return JSONResponse(status_code=400, content={"error": "text is required"})
         unknown = unknown_slash_command(text)
         if unknown is not None:
             return JSONResponse(status_code=400, content={"error": f"Unknown command: {unknown}"})
-        session = open_session(SessionStore(root), session_id)
+        session = await asyncio.to_thread(open_session, SessionStore(root), session_id)
         if session is None:
             return JSONResponse(
                 status_code=404,
@@ -359,8 +375,8 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
         return {"files": changed_files(session, root)}
 
     @app.get("/api/sessions/{session_id}/file", response_model=None)
-    def read_workspace_file(session_id: str, path: str) -> dict | JSONResponse:
-        if open_session(SessionStore(root), session_id) is None:
+    async def read_workspace_file(session_id: str, path: str) -> dict | JSONResponse:
+        if await asyncio.to_thread(open_session, SessionStore(root), session_id) is None:
             return JSONResponse(
                 status_code=404,
                 content={"error": f"Session not found: {session_id}"},
@@ -368,13 +384,15 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
         target = _workspace_file(root, path)
         if target is None:
             return JSONResponse(status_code=400, content={"error": f"Path escapes workspace: {path}"})
-        if not target.is_file():
+        exists = await asyncio.to_thread(target.is_file)
+        if not exists:
             return JSONResponse(status_code=404, content={"error": f"File not found: {path}"})
-        return {"path": path, "content": target.read_text(encoding="utf-8", errors="replace")}
+        content = await asyncio.to_thread(target.read_text, encoding="utf-8", errors="replace")
+        return {"path": path, "content": content}
 
     @app.put("/api/sessions/{session_id}/file", response_model=None)
-    def write_workspace_file(session_id: str, payload: dict) -> dict | JSONResponse:
-        if open_session(SessionStore(root), session_id) is None:
+    async def write_workspace_file(session_id: str, payload: dict) -> dict | JSONResponse:
+        if await asyncio.to_thread(open_session, SessionStore(root), session_id) is None:
             return JSONResponse(
                 status_code=404,
                 content={"error": f"Session not found: {session_id}"},
@@ -385,8 +403,12 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
         target = _workspace_file(root, path)
         if target is None:
             return JSONResponse(status_code=400, content={"error": f"Path escapes workspace: {path}"})
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(payload["content"], encoding="utf-8")
+
+        def _write() -> None:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(payload["content"], encoding="utf-8")
+
+        await asyncio.to_thread(_write)
         return {"path": path, "saved": True}
 
     dist = Path(__file__).resolve().parent.parent.parent / "web" / "dist"

@@ -125,8 +125,11 @@ function MessageBody({ msg }) {
 }
 
 function ActivityBlock({ phase, steps }) {
-  const [open, setOpen] = useState(false)
   const pending = steps.some((step) => step.pending)
+  const [open, setOpen] = useState(pending)
+  useEffect(() => {
+    if (pending) setOpen(true)
+  }, [pending])
   const names = steps.map((step) => step.name).filter(Boolean)
   const summary = names.length ? names.join(', ') : phase
   return (
@@ -199,6 +202,22 @@ function blocksFromEvents(events) {
         error: false,
         pending: true,
       })
+    } else if (ev.event === 'tool_output') {
+      const last = blocks[blocks.length - 1]
+      const step = last?.type === 'activity'
+        ? [...last.steps].reverse().find((item) => item.pending) || last.steps[last.steps.length - 1]
+        : null
+      if (step) {
+        step.output = `${step.output || ''}${ev.data.text || ''}`
+      } else {
+        pushActivity(blocks, {
+          name: ev.data.name || 'tool',
+          input: null,
+          output: ev.data.text || '',
+          error: false,
+          pending: true,
+        })
+      }
     } else if (ev.event === 'tool_result') {
       const last = blocks[blocks.length - 1]
       const step = last?.type === 'activity'
@@ -439,7 +458,7 @@ export default function App() {
           setRunning(false)
         }
       }
-      for (const n of ['token', 'tool_start', 'tool_result', 'approval_required', 'ask_required', 'done', 'cancelled', 'error', 'user_message', 'thinking', 'final']) {
+      for (const n of ['token', 'tool_start', 'tool_output', 'tool_result', 'approval_required', 'ask_required', 'done', 'cancelled', 'error', 'user_message', 'thinking', 'final']) {
         es.addEventListener(n, handle(n))
       }
       es.onerror = () => {

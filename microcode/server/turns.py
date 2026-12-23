@@ -1,4 +1,4 @@
-"""Run one user turn on a background thread and keep an SSE log."""
+"""Run one user turn on the server event loop and keep an SSE log."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
 from microcode.app.main import SYSTEM_PROMPT
-from microcode.app.repl import apply_local_command, handle_local_command, run_user_turn
+from microcode.app.repl import apply_local_command, arun_user_turn, handle_local_command
 from microcode.app.shortcuts import execute_tool_shortcut, parse_tool_shortcut
 from microcode.model.mock import MockModelAdapter
 from microcode.session.store import Session, SessionStore
@@ -57,27 +57,54 @@ class Turn:
     keep_events: bool = False
     stop_reason: str = ""
     cancel_token: object = None
+    loop: asyncio.AbstractEventLoop | None = None
+    waiters: list[asyncio.Event] = field(default_factory=list)
 
     def emit(self, name: str, payload: dict) -> None:
         with self.lock:
             self.events.append((name, payload))
+        self._notify()
+
+    def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        self.loop = loop
+
+    def add_waiter(self, waiter: asyncio.Event) -> None:
+        with self.lock:
+            self.waiters.append(waiter)
+
+    def remove_waiter(self, waiter: asyncio.Event) -> None:
+        with self.lock:
+            if waiter in self.waiters:
+                self.waiters.remove(waiter)
+
+    def _notify(self) -> None:
+        loop = self.loop
+        if loop is None:
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            self._wake_waiters()
+            return
+        loop.call_soon_threadsafe(self._wake_waiters)
+
+    def _wake_waiters(self) -> None:
+        with self.lock:
+            waiters = list(self.waiters)
+        for waiter in waiters:
+            waiter.set()
 
     def wait_for_decision(self, name: str, payload: dict) -> object:
-        """Block this turn until POST /decision or POST /cancel wakes it."""
-
-        from microcode.agent.cancel import TurnCancelled, wait_for_flag
+        """Block this tool wait until POST /decision or POST /cancel wakes it."""
 
         with self.lock:
             self.decision = "no"
             self.pending = {"name": name, **payload}
             self.decision_event.clear()
         self.emit(name, payload)
-        try:
-            wait_for_flag(self.decision_event, self.cancel_token)
-        except TurnCancelled:
-            with self.lock:
-                self.pending = None
-            raise
+        self.decision_event.wait()
         return self.decision
 
     def deliver(self, decision: object) -> bool:
@@ -100,6 +127,7 @@ class Turn:
         if token is not None:
             token.cancel()
         self.deliver({"decision": "cancel"})
+        self.decision_event.set()
         self.emit("cancelled", {"turn_id": self.id})
         return True
 
@@ -139,12 +167,22 @@ def start_turn(app, session: Session, text: str) -> Turn | None:
             return None
         app.state.turns[turn.id] = turn
         app.state.active_turns[session.id] = turn.id
-    threading.Thread(
-        target=_run_turn,
-        args=(app, session, text, turn),
-        name=f"microcode-turn-{turn.id}",
-        daemon=True,
-    ).start()
+    loop = getattr(app.state, "loop", None)
+    if loop is None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError as error:
+            raise RuntimeError("web turns require a running event loop") from error
+        app.state.loop = loop
+    turn.bind_loop(loop)
+    try:
+        running = asyncio.get_running_loop()
+    except RuntimeError:
+        running = None
+    if running is loop:
+        loop.create_task(_arun_turn(app, session, text, turn))
+    else:
+        loop.call_soon_threadsafe(lambda: loop.create_task(_arun_turn(app, session, text, turn)))
     return turn
 
 
@@ -164,15 +202,15 @@ def unknown_slash_command(text: str) -> str | None:
     return name
 
 
-def _run_turn(app, session: Session, text: str, turn: Turn) -> None:
+async def _arun_turn(app, session: Session, text: str, turn: Turn) -> None:
     message_count = 0
     try:
         tools = create_default_tool_registry()
-        local_count = _run_local(app, session, text, turn, tools)
+        local_count = await asyncio.to_thread(_run_local, app, session, text, turn, tools)
         if local_count is not None:
             message_count = local_count
         else:
-            message_count = _run_model_turn(app, session, text, turn, tools)
+            message_count = await _arun_model_turn(app, session, text, turn, tools)
     except Exception as error:  # noqa: BLE001
         turn.emit("error", {"error": type(error).__name__})
     except BaseException as error:
@@ -197,11 +235,12 @@ def _run_turn(app, session: Session, text: str, turn: Turn) -> None:
             },
         )
         turn.finished.set()
+        turn._notify()
 
 
-def _run_model_turn(app, session: Session, text: str, turn: Turn, tools) -> int:
+async def _arun_model_turn(app, session: Session, text: str, turn: Turn, tools) -> int:
     model = _model_for(app, tools, session)
-    messages = run_user_turn(
+    messages = await arun_user_turn(
         model=model,
         tools=tools,
         messages=list(session.messages),
@@ -295,27 +334,42 @@ def _run_local(app, session: Session, text: str, turn: Turn, tools) -> int | Non
     if shortcut is not None:
         turn.reload_messages = False
         turn.emit("tool_start", {"name": shortcut.tool_name, "input": shortcut.input_data})
-        result = execute_tool_shortcut(
-            shortcut,
-            tools=tools,
-            cwd=app.state.cwd,
-            on_approve=lambda summary: _approve_answer(
-                turn.wait_for_decision(
-                    "approval_required",
-                    {"summary": clip_text(str(summary))},
-                )
-            ),
-            on_revise_write=lambda path, proposed, preview: _revise(
-                turn,
-                str(path),
-                str(proposed),
-                str(preview),
-            ),
-            session=session,
-            store=SessionStore(app.state.cwd),
-            permissions=app.state.permissions,
-            jobs=app.state.jobs,
-        )
+        try:
+            result = execute_tool_shortcut(
+                shortcut,
+                tools=tools,
+                cwd=app.state.cwd,
+                on_approve=lambda summary: _approve_answer(
+                    turn.wait_for_decision(
+                        "approval_required",
+                        {"summary": clip_text(str(summary))},
+                    )
+                ),
+                on_revise_write=lambda path, proposed, preview: _revise(
+                    turn,
+                    str(path),
+                    str(proposed),
+                    str(preview),
+                ),
+                session=session,
+                store=SessionStore(app.state.cwd),
+                permissions=app.state.permissions,
+                jobs=app.state.jobs,
+                cancel=turn.cancel_token,
+                on_tool_output=lambda chunk: turn.emit(
+                    "tool_output",
+                    {"name": shortcut.tool_name, "text": clip_text(str(chunk))},
+                ),
+            )
+        except BaseException as error:
+            from microcode.agent.cancel import TurnCancelled
+            from microcode.agent.loop import INTERRUPTED_MESSAGE
+
+            if not isinstance(error, TurnCancelled):
+                raise
+            turn.stop_reason = "cancelled"
+            _tool_result(turn, shortcut.tool_name, INTERRUPTED_MESSAGE, True)
+            return len(session.messages)
         _tool_result(turn, shortcut.tool_name, str(result.output), not result.ok)
         return len(session.messages)
     return None
@@ -342,6 +396,15 @@ def _emit_agent_event(turn: Turn, event: dict) -> None:
         return
     if kind == "thinking":
         turn.emit("thinking", {"text": clip_text(str(event.get("text") or ""))})
+        return
+    if kind == "tool_output":
+        turn.emit(
+            "tool_output",
+            {
+                "name": str(event.get("name") or ""),
+                "text": clip_text(str(event.get("text") or "")),
+            },
+        )
         return
     if kind == "final":
         turn.emit("final", {"text": clip_text(str(event.get("text") or ""))})
@@ -420,19 +483,29 @@ def _revise(turn: Turn, path: str, proposed: str, preview: str):
 
 
 async def iter_turn_events(turn: Turn) -> AsyncIterator[str]:
-    """Replay the log, then wait until the background thread finishes."""
+    """Replay the log, then wait until this turn emits more events or finishes."""
 
     cursor = 0
-    while True:
-        with turn.lock:
-            fresh = turn.events[cursor:]
-            cursor = len(turn.events)
-            finished = turn.finished.is_set()
-        for name, payload in fresh:
-            yield format_sse(name, payload)
-        if finished:
+    waiter = asyncio.Event()
+    turn.add_waiter(waiter)
+    try:
+        while True:
             with turn.lock:
-                if cursor >= len(turn.events):
-                    break
-            continue
-        await asyncio.sleep(0.02)
+                fresh = turn.events[cursor:]
+                cursor = len(turn.events)
+                finished = turn.finished.is_set()
+            for name, payload in fresh:
+                yield format_sse(name, payload)
+            if finished:
+                with turn.lock:
+                    if cursor >= len(turn.events):
+                        break
+                continue
+            waiter.clear()
+            with turn.lock:
+                pending = cursor < len(turn.events) or turn.finished.is_set()
+            if pending:
+                continue
+            await waiter.wait()
+    finally:
+        turn.remove_waiter(waiter)

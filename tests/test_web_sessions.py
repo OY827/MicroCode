@@ -22,6 +22,12 @@ def _block_network(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(urllib.request, "urlopen", refuse)
 
 
+def _live_client(app) -> TestClient:
+    client = TestClient(app)
+    client.__enter__()
+    return client
+
+
 def test_saved_local_result_reloads_with_the_same_roles(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
     calls: list[str] = []
@@ -30,7 +36,12 @@ def test_saved_local_result_reloads_with_the_same_roles(tmp_path, monkeypatch: p
         calls.append("run_user_turn")
         raise AssertionError("run_user_turn")
 
+    async def refuse_arun(*_args, **_kwargs):
+        calls.append("arun_user_turn")
+        raise AssertionError("arun_user_turn")
+
     monkeypatch.setattr(repl, "run_user_turn", refuse_turn)
+    monkeypatch.setattr(repl, "arun_user_turn", refuse_arun)
     client = TestClient(create_app(str(tmp_path)))
 
     created = client.post("/api/sessions")
@@ -90,7 +101,7 @@ def test_delete_unknown_session_returns_404(tmp_path, monkeypatch: pytest.Monkey
 def test_delete_refuses_while_a_turn_is_running(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
     app = create_app(str(tmp_path), mock=True)
-    client = TestClient(app)
+    client = _live_client(app)
     session_id = client.post("/api/sessions").json()["id"]
     started = client.post(
         f"/api/sessions/{session_id}/turns",
@@ -116,7 +127,7 @@ def test_delete_session_drops_its_graph_thread(tmp_path, monkeypatch: pytest.Mon
     _block_network(monkeypatch)
     from microcode.session.graph_store import load_thread_messages
 
-    client = TestClient(create_app(str(tmp_path), mock=True))
+    client = _live_client(create_app(str(tmp_path), mock=True))
     session_id = client.post("/api/sessions").json()["id"]
     started = client.post(f"/api/sessions/{session_id}/turns", json={"text": "list the workspace"})
     assert started.status_code == 202

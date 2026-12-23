@@ -68,6 +68,15 @@ def main() -> None:
             params = message.get("params") or {}
             arguments = params.get("arguments") or {}
             text = arguments.get("text", "")
+            delay = arguments.get("delay", 0)
+            try:
+                wait = float(delay)
+            except (TypeError, ValueError):
+                wait = 0.0
+            if wait > 0:
+                import time
+
+                time.sleep(wait)
             _write(
                 {
                     "jsonrpc": "2.0",

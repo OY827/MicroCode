@@ -45,6 +45,7 @@ class AgentEvent(TypedDict, total=False):
         "thinking",
         "text",
         "tool_start",
+        "tool_output",
         "tool_result",
         "final",
         "error",
@@ -79,6 +80,13 @@ class ModelAdapter(Protocol):
     """
 
     def next(
+        self,
+        messages: list[ChatMessage],
+        on_text_delta: Callable[[str], None] | None = None,
+        on_thinking_delta: Callable[[str], None] | None = None,
+    ) -> AgentStep: ...
+
+    async def anext(
         self,
         messages: list[ChatMessage],
         on_text_delta: Callable[[str], None] | None = None,

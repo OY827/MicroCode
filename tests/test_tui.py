@@ -266,6 +266,62 @@ def test_tui_events_show_thinking_text_and_tools(tmp_path) -> None:
     assert any(entry.kind == "assistant" and "done" in entry.body for entry in state.transcript)
 
 
+def test_tui_shows_command_output_before_final_summary(tmp_path) -> None:
+    from microcode.session.store import SessionStore
+    from microcode.tools import create_default_tool_registry
+    from microcode.types import AgentStep
+
+    (tmp_path / "stream_demo.py").write_text(
+        "import time\nprint('stream-one', flush=True)\ntime.sleep(1)\nprint('stream-two', flush=True)\n",
+        encoding="utf-8",
+    )
+
+    class RunStream:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def next(self, messages, on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+            self.calls += 1
+            if self.calls == 1:
+                return AgentStep(
+                    type="tool_calls",
+                    calls=[
+                        {
+                            "id": "1",
+                            "toolName": "run_command",
+                            "input": {"command": "python stream_demo.py", "timeout": 10},
+                        }
+                    ],
+                )
+            return AgentStep(type="assistant", content="done")
+
+    store = SessionStore(tmp_path)
+    session = store.create(str(tmp_path), [{"role": "system", "content": "sys"}])
+    session.permission_mode = "yes"
+    store.save(session)
+    ctx = TuiContext(
+        model=RunStream(),
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+    )
+    state = ScreenState()
+    seen: list[str] = []
+
+    def rerender() -> None:
+        tool = next((entry for entry in state.transcript if entry.kind == "tool"), None)
+        if tool is not None:
+            seen.append(tool.body)
+
+    _run_turn(ctx, state, "run stream", rerender)
+    assert any("stream-one" in body and "exit_code" not in body for body in seen)
+    tool = next(entry for entry in state.transcript if entry.kind == "tool")
+    assert "exit_code: 0" in tool.body
+    assert "stream-two" in tool.body
+
+
 def test_submit_line_plan_toggles_session(tmp_path) -> None:
     from microcode.session.store import SessionStore
 

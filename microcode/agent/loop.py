@@ -221,6 +221,104 @@ def run_agent_turn(
     return current_messages
 
 
+async def arun_agent_turn(
+    *,
+    model: ModelAdapter,
+    tools: ToolRegistry,
+    messages: list[ChatMessage],
+    cwd: str,
+    max_steps: int = 20,
+    on_tool_start: Callable[[str, dict], None] | None = None,
+    on_tool_result: Callable[[str, str, bool], None] | None = None,
+    on_assistant_message: Callable[[str], None] | None = None,
+    on_text_delta: Callable[[str], None] | None = None,
+    on_write_preview: Callable[[str, str], None] | None = None,
+    on_approve: Callable[[str], Any] | None = None,
+    on_revise_write: Callable[[str, str, str], Any] | None = None,
+    on_ask_user: Callable[[str], str] | None = None,
+    checkpoint: WriteCheckpoint | None = None,
+    compact_max_chars: int | None = None,
+    on_compact: Callable[[CompactReport], None] | None = None,
+    permissions: PermissionStore | None = None,
+    todos: TodoStore | None = None,
+    jobs: JobStore | None = None,
+    usage: UsageLedger | None = None,
+    permission_mode: str = "ask",
+    tape: TurnTape | None = None,
+    engine: str | None = None,
+    thread_id: str | None = None,
+    on_event: Callable[..., None] | None = None,
+    plan_only: bool = False,
+    cancel=None,
+) -> list[ChatMessage]:
+    """Async default-graph turn. The loop engine stays on the existing sync path."""
+
+    if _agent_engine(engine) == "graph":
+        from microcode.agent.graph import arun_graph_turn
+
+        return await arun_graph_turn(
+            model=model,
+            tools=tools,
+            messages=messages,
+            cwd=cwd,
+            max_steps=max_steps,
+            on_tool_start=on_tool_start,
+            on_tool_result=on_tool_result,
+            on_assistant_message=on_assistant_message,
+            on_text_delta=on_text_delta,
+            on_write_preview=on_write_preview,
+            on_approve=on_approve,
+            on_revise_write=on_revise_write,
+            on_ask_user=on_ask_user,
+            checkpoint=checkpoint,
+            compact_max_chars=compact_max_chars,
+            on_compact=on_compact,
+            permissions=permissions,
+            todos=todos,
+            jobs=jobs,
+            usage=usage,
+            permission_mode=permission_mode,
+            tape=tape,
+            thread_id=thread_id,
+            on_event=on_event,
+            plan_only=plan_only,
+            cancel=cancel,
+        )
+
+    import asyncio
+
+    return await asyncio.to_thread(
+        run_agent_turn,
+        model=model,
+        tools=tools,
+        messages=messages,
+        cwd=cwd,
+        max_steps=max_steps,
+        on_tool_start=on_tool_start,
+        on_tool_result=on_tool_result,
+        on_assistant_message=on_assistant_message,
+        on_text_delta=on_text_delta,
+        on_write_preview=on_write_preview,
+        on_approve=on_approve,
+        on_revise_write=on_revise_write,
+        on_ask_user=on_ask_user,
+        checkpoint=checkpoint,
+        compact_max_chars=compact_max_chars,
+        on_compact=on_compact,
+        permissions=permissions,
+        todos=todos,
+        jobs=jobs,
+        usage=usage,
+        permission_mode=permission_mode,
+        tape=tape,
+        engine="loop",
+        thread_id=thread_id,
+        on_event=on_event,
+        plan_only=plan_only,
+        cancel=cancel,
+    )
+
+
 def _agent_engine(engine: str | None) -> str:
     chosen = engine if engine is not None else os.environ.get("MICROCODE_AGENT_ENGINE", "")
     text = (chosen or "graph").strip().lower()

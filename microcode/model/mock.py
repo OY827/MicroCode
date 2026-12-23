@@ -31,6 +31,9 @@ class MockModelAdapter:
     and a default explore path so the loop can be tested offline.
     """
 
+    async def anext(self, messages: list[ChatMessage], on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+        return self.next(messages, on_text_delta=on_text_delta, on_thinking_delta=on_thinking_delta)
+
     def next(self, messages: list[ChatMessage], on_text_delta=None, on_thinking_delta=None) -> AgentStep:
         tool_result = _last_tool_result(messages)
         if tool_result is not None:

@@ -71,6 +71,8 @@ def _print_event(event: dict) -> None:
     kind = event.get("type")
     if kind == "thinking" and event.get("text"):
         print(f"[thinking] {event['text']}", file=sys.stderr)
+    elif kind == "tool_output" and event.get("text"):
+        print(event["text"], end="", file=sys.stderr, flush=True)
     elif kind == "stop" and event.get("reason"):
         print(f"[stop] {event['reason']}", file=sys.stderr)
 

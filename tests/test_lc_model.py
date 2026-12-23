@@ -45,6 +45,10 @@ class ScriptedChatModel(BaseChatModel):
         if not text and not message.tool_calls:
             yield ChatGenerationChunk(message=AIMessageChunk(content=""))
 
+    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
+        for chunk in self._stream(messages, stop=stop, run_manager=run_manager, **kwargs):
+            yield chunk
+
 
 def _echo_registry() -> ToolRegistry:
     return ToolRegistry(

@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 from microcode.workspace.edit import PROTECTED_NAMES
+from microcode.tools.process import emit_tool_output, run_streaming
 from microcode.tools.registry import ToolResult, make_tool
 from microcode.workspace.paths import relative_workspace_path, resolve_tool_path
 
@@ -61,18 +62,17 @@ def _validate(input_data: dict) -> dict:
     }
 
 
-def _run_git(args: list[str], cwd: str) -> tuple[int, str, str]:
-    completed = subprocess.run(
+def _run_git(args: list[str], cwd: str, context=None) -> tuple[int, str, str]:
+    completed = run_streaming(
         ["git", *args],
         cwd=cwd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
         timeout=GIT_TIMEOUT,
-        check=False,
+        cancel=getattr(context, "cancel", None) if context is not None else None,
+        on_output=(lambda chunk: emit_tool_output(context, chunk)) if context is not None else None,
     )
-    return completed.returncode, completed.stdout.strip(), completed.stderr.strip()
+    if completed.timed_out:
+        raise subprocess.TimeoutExpired(["git", *args], GIT_TIMEOUT)
+    return int(completed.returncode or 0), completed.stdout.strip(), completed.stderr.strip()
 
 
 def _truncate(text: str, max_lines: int) -> str:
@@ -83,8 +83,8 @@ def _truncate(text: str, max_lines: int) -> str:
     return "\n".join(lines[:max_lines]) + f"\n... ({omitted} more lines omitted)"
 
 
-def _run_status(cwd: str) -> ToolResult:
-    code, stdout, stderr = _run_git(["status", "--short"], cwd)
+def _run_status(cwd: str, context=None) -> ToolResult:
+    code, stdout, stderr = _run_git(["status", "--short"], cwd, context)
     if code != 0:
         return ToolResult(ok=False, output=stderr or "git status failed")
     if not stdout:
@@ -92,11 +92,11 @@ def _run_status(cwd: str) -> ToolResult:
     return ToolResult(ok=True, output=stdout)
 
 
-def _run_diff(cwd: str, max_lines: int) -> ToolResult:
-    unstaged_code, unstaged, unstaged_err = _run_git(["diff"], cwd)
+def _run_diff(cwd: str, max_lines: int, context=None) -> ToolResult:
+    unstaged_code, unstaged, unstaged_err = _run_git(["diff"], cwd, context)
     if unstaged_code != 0:
         return ToolResult(ok=False, output=unstaged_err or "git diff failed")
-    staged_code, staged, staged_err = _run_git(["diff", "--cached"], cwd)
+    staged_code, staged, staged_err = _run_git(["diff", "--cached"], cwd, context)
     if staged_code != 0:
         return ToolResult(ok=False, output=staged_err or "git diff --cached failed")
     parts = []
@@ -109,8 +109,8 @@ def _run_diff(cwd: str, max_lines: int) -> ToolResult:
     return ToolResult(ok=True, output=_truncate("\n\n".join(parts), max_lines))
 
 
-def _run_log(cwd: str, max_lines: int) -> ToolResult:
-    code, stdout, stderr = _run_git(["log", "--oneline", f"-{max_lines}"], cwd)
+def _run_log(cwd: str, max_lines: int, context=None) -> ToolResult:
+    code, stdout, stderr = _run_git(["log", "--oneline", f"-{max_lines}"], cwd, context)
     if code != 0:
         return ToolResult(ok=False, output=stderr or "git log failed")
     if not stdout:
@@ -149,10 +149,10 @@ def _run_add(paths: list[str], context) -> ToolResult:
     if not context.approve(f"Stage files?\n" + "\n".join(rels), kind="command", key=command):
         return ToolResult(ok=False, output=context.reject_text(f"command: {command}"))
 
-    code, stdout, stderr = _run_git(["add", "--", *rels], context.cwd)
+    code, stdout, stderr = _run_git(["add", "--", *rels], context.cwd, context)
     if code != 0:
         return ToolResult(ok=False, output=stderr or "git add failed")
-    status = _run_status(context.cwd)
+    status = _run_status(context.cwd, context)
     staged = f"Staged {len(rels)} path(s): {', '.join(rels)}"
     if stdout:
         staged = stdout + "\n" + staged
@@ -162,7 +162,7 @@ def _run_add(paths: list[str], context) -> ToolResult:
 
 
 def _run_commit(cwd: str, message: str, context) -> ToolResult:
-    staged_code, _, staged_err = _run_git(["diff", "--cached", "--quiet"], cwd)
+    staged_code, _, staged_err = _run_git(["diff", "--cached", "--quiet"], cwd, context)
     if staged_code == 0:
         return ToolResult(ok=False, output="No staged changes. Stage files before commit.")
     if staged_code not in {0, 1}:
@@ -172,7 +172,7 @@ def _run_commit(cwd: str, message: str, context) -> ToolResult:
     if not context.approve(f"Create git commit?\n{message}", kind="command", key=command):
         return ToolResult(ok=False, output=context.reject_text(f"command: {command}"))
 
-    code, stdout, stderr = _run_git(["commit", "-m", message], cwd)
+    code, stdout, stderr = _run_git(["commit", "-m", message], cwd, context)
     if code != 0:
         return ToolResult(ok=False, output=stderr or "git commit failed")
     return ToolResult(ok=True, output=stdout or f"Committed: {message}")
@@ -182,11 +182,11 @@ def _run(input_data: dict, context) -> ToolResult:
     try:
         action = input_data["action"]
         if action == "status":
-            return _run_status(context.cwd)
+            return _run_status(context.cwd, context)
         if action == "diff":
-            return _run_diff(context.cwd, input_data["max_lines"])
+            return _run_diff(context.cwd, input_data["max_lines"], context)
         if action == "log":
-            return _run_log(context.cwd, input_data["max_lines"])
+            return _run_log(context.cwd, input_data["max_lines"], context)
         if action == "add":
             return _run_add(input_data["paths"], context)
         return _run_commit(context.cwd, input_data["message"], context)

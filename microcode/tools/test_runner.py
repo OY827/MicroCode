@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from microcode.tools.process import emit_tool_output, run_streaming
 from microcode.tools.registry import ToolResult, make_tool
 from microcode.tools.list_files import SKIP_NAMES
 from microcode.workspace.paths import relative_workspace_path, resolve_tool_path
@@ -182,23 +183,22 @@ def _run(input_data: dict, context) -> ToolResult:
         return ToolResult(ok=False, output=context.reject_text("tests: " + " ".join(command)))
 
     try:
-        completed = subprocess.run(
+        completed = run_streaming(
             command,
             cwd=context.cwd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=input_data["timeout"],
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return ToolResult(
-            ok=False,
-            output=f"Tests timed out after {input_data['timeout']} seconds.",
+            cancel=getattr(context, "cancel", None),
+            on_output=lambda chunk: emit_tool_output(context, chunk),
         )
     except OSError as error:
         return ToolResult(ok=False, output=str(error))
+
+    if completed.timed_out:
+        output = f"Tests timed out after {input_data['timeout']} seconds."
+        kept = "\n".join(part for part in [completed.stdout, completed.stderr] if part).strip()
+        if kept:
+            output = f"{output}\n{kept}"
+        return ToolResult(ok=False, output=output)
 
     combined = "\n".join(part for part in [completed.stdout, completed.stderr] if part).strip()
     counts = parse_pytest_summary(combined)
@@ -210,7 +210,7 @@ def _run(input_data: dict, context) -> ToolResult:
         counts=counts,
         failed=failed_test_names(combined),
         output=combined,
-        returncode=completed.returncode,
+        returncode=int(completed.returncode or 0),
     )
     return ToolResult(ok=completed.returncode == 0, output=report)
 

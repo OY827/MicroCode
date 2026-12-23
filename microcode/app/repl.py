@@ -4,7 +4,7 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from microcode.agent.loop import run_agent_turn
+from microcode.agent.loop import arun_agent_turn, run_agent_turn
 from microcode.session.checkpoint import (
     WriteCheckpoint,
     format_checkpoints,
@@ -485,18 +485,16 @@ def run_user_turn(
 ) -> list[ChatMessage]:
     """Append one user message and run the agent loop on the shared history."""
 
-    next_messages = list(messages)
-    if system_prompt is not None:
-        next_messages = apply_system_message(
-            next_messages,
-            build_system_prompt(system_prompt, cwd, query=user_text, memory=memory),
-        )
-    next_messages.append({"role": "user", "content": user_text})
-    turn_start = len(next_messages) - 1
-    tape = open_turn_tape(cwd, session.id if session is not None else "", turn_id=turn_id)
-    if tape is not None:
-        tape.record_user(user_text)
-    current_checkpoint = WriteCheckpoint()
+    next_messages, turn_start, tape, current_checkpoint = _prepare_user_turn(
+        model=model,
+        messages=messages,
+        user_text=user_text,
+        cwd=cwd,
+        session=session,
+        system_prompt=system_prompt,
+        memory=memory,
+        turn_id=turn_id,
+    )
     next_messages = run_agent_turn(
         model=model,
         tools=tools,
@@ -525,13 +523,140 @@ def run_user_turn(
         thread_id=session.id if session is not None else None,
         max_steps=max_steps,
     )
+    return _finish_user_turn(
+        next_messages,
+        model=model,
+        session=session,
+        store=store,
+        usage=usage,
+        checkpoint=current_checkpoint,
+        turn_start=turn_start,
+    )
+
+
+async def arun_user_turn(
+    *,
+    model: ModelAdapter,
+    tools: ToolRegistry,
+    messages: list[ChatMessage],
+    user_text: str,
+    cwd: str,
+    on_tool_start: Callable[[str, dict], None] | None = None,
+    on_tool_result: Callable[[str, str, bool], None] | None = None,
+    on_assistant_message: Callable[[str], None] | None = None,
+    on_text_delta: Callable[[str], None] | None = None,
+    on_event: Callable[..., None] | None = None,
+    on_write_preview: Callable[[str, str], None] | None = None,
+    on_approve: Callable[[str], Any] | None = None,
+    on_revise_write: Callable[[str, str, str], Any] | None = None,
+    on_ask_user: Callable[[str], str] | None = None,
+    session: Session | None = None,
+    store: SessionStore | None = None,
+    compact_max_chars: int | None = None,
+    on_compact: Callable[[CompactReport], None] | None = None,
+    permissions: PermissionStore | None = None,
+    todos: TodoStore | None = None,
+    jobs: JobStore | None = None,
+    system_prompt: str | None = None,
+    memory: ProjectMemory | None = None,
+    usage: UsageLedger | None = None,
+    max_steps: int = 20,
+    turn_id: str = "",
+    cancel=None,
+) -> list[ChatMessage]:
+    """Async counterpart of run_user_turn for the web event loop."""
+
+    next_messages, turn_start, tape, current_checkpoint = _prepare_user_turn(
+        model=model,
+        messages=messages,
+        user_text=user_text,
+        cwd=cwd,
+        session=session,
+        system_prompt=system_prompt,
+        memory=memory,
+        turn_id=turn_id,
+    )
+    next_messages = await arun_agent_turn(
+        model=model,
+        tools=tools,
+        messages=next_messages,
+        cwd=cwd,
+        on_tool_start=on_tool_start,
+        on_tool_result=on_tool_result,
+        on_assistant_message=on_assistant_message,
+        on_text_delta=on_text_delta,
+        on_event=on_event,
+        on_write_preview=on_write_preview,
+        on_approve=on_approve,
+        on_revise_write=on_revise_write,
+        on_ask_user=on_ask_user,
+        checkpoint=current_checkpoint,
+        compact_max_chars=compact_max_chars,
+        on_compact=on_compact,
+        permissions=permissions,
+        todos=todos,
+        jobs=jobs,
+        usage=usage,
+        permission_mode=session.permission_mode if session is not None else "ask",
+        plan_only=bool(session.plan_only) if session is not None else False,
+        cancel=cancel,
+        tape=tape,
+        thread_id=session.id if session is not None else None,
+        max_steps=max_steps,
+    )
+    return _finish_user_turn(
+        next_messages,
+        model=model,
+        session=session,
+        store=store,
+        usage=usage,
+        checkpoint=current_checkpoint,
+        turn_start=turn_start,
+    )
+
+
+def _prepare_user_turn(
+    *,
+    model: ModelAdapter,
+    messages: list[ChatMessage],
+    user_text: str,
+    cwd: str,
+    session: Session | None,
+    system_prompt: str | None,
+    memory: ProjectMemory | None,
+    turn_id: str,
+) -> tuple[list[ChatMessage], int, Any, WriteCheckpoint]:
+    next_messages = list(messages)
+    if system_prompt is not None:
+        next_messages = apply_system_message(
+            next_messages,
+            build_system_prompt(system_prompt, cwd, query=user_text, memory=memory),
+        )
+    next_messages.append({"role": "user", "content": user_text})
+    turn_start = len(next_messages) - 1
+    tape = open_turn_tape(cwd, session.id if session is not None else "", turn_id=turn_id)
+    if tape is not None:
+        tape.record_user(user_text)
+    return next_messages, turn_start, tape, WriteCheckpoint()
+
+
+def _finish_user_turn(
+    next_messages: list[ChatMessage],
+    *,
+    model: ModelAdapter,
+    session: Session | None,
+    store: SessionStore | None,
+    usage: UsageLedger | None,
+    checkpoint: WriteCheckpoint,
+    turn_start: int,
+) -> list[ChatMessage]:
     if session is not None:
         session.messages = next_messages
         session.model_name = model_label(model)
         if usage is not None:
             session.usage = usage.to_dict()
-        if current_checkpoint:
-            remember_write_group(session, current_checkpoint)
+        if checkpoint:
+            remember_write_group(session, checkpoint)
         if session.plan_only:
             from microcode.session.plan import build_plan
 

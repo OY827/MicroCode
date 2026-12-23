@@ -165,6 +165,8 @@ def execute_tool_shortcut(
     store=None,
     permissions=None,
     jobs=None,
+    cancel=None,
+    on_tool_output=None,
 ) -> ToolResult:
     checkpoint = WriteCheckpoint()
     permission_mode = session.permission_mode if session is not None else "ask"
@@ -181,6 +183,8 @@ def execute_tool_shortcut(
             permissions=permissions,
             jobs=jobs,
             permission_mode=permission_mode,
+            cancel=cancel,
+            on_tool_output=on_tool_output,
         ),
     )
     tape = open_turn_tape(

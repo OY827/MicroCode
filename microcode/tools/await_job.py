@@ -21,7 +21,11 @@ def _run(input_data: dict, context) -> ToolResult:
     job = jobs_from(context).get(input_data["job_id"])
     if job is None:
         return ToolResult(ok=False, output=f"Unknown job: {input_data['job_id']}")
-    finished, text = job.collect(input_data["timeout"])
+    finished, text = job.collect(
+        input_data["timeout"],
+        cancel=getattr(context, "cancel", None),
+        on_output=getattr(context, "on_tool_output", None),
+    )
     if not finished:
         return ToolResult(ok=False, output=text)
     return ToolResult(ok=job.returncode == 0, output=text)

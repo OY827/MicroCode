@@ -61,6 +61,14 @@ def parse_search_results(html: str, max_results: int) -> list[dict[str, str]]:
     return results
 
 
+def _await_download(context, body):
+    """Wait for one search request, and stop waiting when this turn is cancelled."""
+
+    from microcode.agent.cancel import run_cancellable
+
+    return run_cancellable(getattr(context, "cancel", None), body)
+
+
 def _download_search_page(query: str) -> str:
     url = f"{SEARCH_URL}?q={urllib.parse.quote(query)}"
     request = urllib.request.Request(
@@ -93,7 +101,7 @@ def _run(input_data: dict, context) -> ToolResult:
         return ToolResult(ok=False, output=context.reject_text(f"search: {query}"))
 
     try:
-        page = _download_search_page(query)
+        page = _await_download(context, lambda: _download_search_page(query))
     except urllib.error.HTTPError as error:
         return ToolResult(ok=False, output=f"HTTP {error.code}: {error.reason}\nQuery: {query}")
     except urllib.error.URLError as error:

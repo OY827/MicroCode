@@ -82,6 +82,45 @@ def test_handle_local_exit_and_help() -> None:
     assert handle_local_command("list files") is None
 
 
+def test_cli_sync_entry_emits_command_output_before_summary(tmp_path: Path) -> None:
+    from microcode.tools import create_default_tool_registry
+
+    (tmp_path / "stream_demo.py").write_text(
+        "import time\nprint('stream-one', flush=True)\ntime.sleep(1)\nprint('stream-two', flush=True)\n",
+        encoding="utf-8",
+    )
+    events: list[dict] = []
+    model = ScriptedModel(
+        [
+            AgentStep(
+                type="tool_calls",
+                calls=[
+                    {
+                        "id": "1",
+                        "toolName": "run_command",
+                        "input": {"command": "python stream_demo.py", "timeout": 10},
+                    }
+                ],
+            ),
+            AgentStep(type="assistant", content="done"),
+        ]
+    )
+    messages = run_user_turn(
+        model=model,
+        tools=create_default_tool_registry(),
+        messages=[{"role": "system", "content": "sys"}],
+        user_text="run stream",
+        cwd=str(tmp_path),
+        on_event=events.append,
+        on_approve=lambda _summary: True,
+    )
+    outputs = [item.get("text", "") for item in events if item.get("type") == "tool_output"]
+    assert any("stream-one" in text for text in outputs)
+    tool = next(item for item in messages if item.get("role") == "tool_result")
+    assert "exit_code: 0" in str(tool.get("content") or "")
+    assert messages[-1]["content"] == "done"
+
+
 def test_run_user_turn_appends_and_keeps_history() -> None:
     model = ScriptedModel(
         [

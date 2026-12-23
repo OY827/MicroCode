@@ -508,6 +508,20 @@ def _tool_callbacks(state: ScreenState, rerender: Callable[[], None]) -> dict:
         if kind == "thinking" and event.get("text"):
             state.push("progress", f"thinking: {event['text']}")
             rerender()
+        elif kind == "tool_output" and event.get("text"):
+            name = str(event.get("name") or state.active_tool or "")
+            ids = pending_tools.get(name) or []
+            entry_id = ids[-1] if ids else None
+            entry = state.find(entry_id) if entry_id is not None else None
+            if entry is not None:
+                chunk = str(event["text"])
+                if entry.collapsed_summary is None:
+                    entry.body = chunk
+                    entry.collapsed_summary = ""
+                else:
+                    entry.body += chunk
+                entry.collapsed = False
+            rerender()
         elif kind == "stop" and event.get("reason"):
             state.status = f"Stopped: {event['reason']}"
             rerender()
@@ -528,6 +542,19 @@ def _run_shortcut(ctx: TuiContext, state: ScreenState, shortcut, rerender: Calla
     callbacks = _tool_callbacks(state, rerender)
     state.push("tool", str(shortcut.input_data), tool_name=shortcut.tool_name, status="running")
     entry_id = state.transcript[-1].id
+
+    def on_tool_output(chunk: str) -> None:
+        entry = state.find(entry_id)
+        if entry is None or not chunk:
+            return
+        if entry.collapsed_summary is None:
+            entry.body = chunk
+            entry.collapsed_summary = ""
+        else:
+            entry.body += chunk
+        entry.collapsed = False
+        rerender()
+
     result = execute_tool_shortcut(
         shortcut,
         tools=ctx.tools,
@@ -539,6 +566,7 @@ def _run_shortcut(ctx: TuiContext, state: ScreenState, shortcut, rerender: Calla
         store=ctx.store,
         permissions=ctx.permissions,
         jobs=ctx.jobs,
+        on_tool_output=on_tool_output,
     )
     entry = state.find(entry_id)
     if entry is not None:

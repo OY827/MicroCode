@@ -38,6 +38,7 @@ def test_web_session_resumes_in_cli_once(tmp_path, monkeypatch: pytest.MonkeyPat
     _block_network(monkeypatch)
     monkeypatch.chdir(tmp_path)
     client = TestClient(create_app(str(tmp_path), mock=True))
+    client.__enter__()
     created = client.post("/api/sessions")
     assert created.status_code == 201
     session_id = created.json()["id"]

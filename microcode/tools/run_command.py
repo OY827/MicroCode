@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import subprocess
-
 from microcode.workspace.guard import argv_for, refuse_command
 from microcode.session.jobs import format_command_output, jobs_from
+from microcode.tools.process import emit_tool_output, run_streaming
 from microcode.tools.registry import ToolResult, make_tool
 from microcode.workspace.paths import resolve_tool_path
 
@@ -64,29 +63,28 @@ def _run(input_data: dict, context) -> ToolResult:
         )
 
     try:
-        completed = subprocess.run(
+        completed = run_streaming(
             argv,
             cwd=workdir,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=input_data["timeout"],
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return ToolResult(
-            ok=False,
-            output=(
-                f"Command timed out after {input_data['timeout']} seconds: "
-                f"{input_data['command']}"
-            ),
+            cancel=getattr(context, "cancel", None),
+            on_output=lambda chunk: emit_tool_output(context, chunk),
         )
     except OSError as error:
         return ToolResult(ok=False, output=str(error))
 
+    if completed.timed_out:
+        output = (
+            f"Command timed out after {input_data['timeout']} seconds: "
+            f"{input_data['command']}"
+        )
+        kept = format_command_output(completed.stdout.strip(), completed.stderr.strip(), -1)
+        if completed.stdout.strip() or completed.stderr.strip():
+            output = f"{output}\n{kept}"
+        return ToolResult(ok=False, output=output)
+
     output = format_command_output(
-        completed.stdout.strip(), completed.stderr.strip(), completed.returncode
+        completed.stdout.strip(), completed.stderr.strip(), int(completed.returncode or 0)
     )
     return ToolResult(ok=completed.returncode == 0, output=output)
 

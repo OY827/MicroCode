@@ -79,6 +79,7 @@ class ToolContext:
     tape: TurnTape | None = None
     timeout_scope: Any = None
     cancel: Any = None
+    on_tool_output: Callable[[str], None] | None = None
 
     def approve(self, summary: str, *, kind: Kind | None = None, key: str | None = None) -> bool:
         """Return True when the user allows a write or command. None means auto-approve."""

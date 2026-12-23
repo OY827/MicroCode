@@ -65,7 +65,7 @@ def _run(input_data: dict, context) -> ToolResult:
         return ToolResult(ok=False, output=context.reject_text(f"fetch: {url}"))
 
     try:
-        text, content_type, status = _download(url)
+        text, content_type, status = _await_download(context, lambda: _download(url))
     except urllib.error.HTTPError as error:
         return ToolResult(ok=False, output=f"HTTP {error.code}: {error.reason}\nURL: {url}")
     except urllib.error.URLError as error:
@@ -87,6 +87,14 @@ def _run(input_data: dict, context) -> ToolResult:
         f"TRUNCATED: {'yes' if truncated else 'no'}\n\n"
     )
     return ToolResult(ok=True, output=header + text)
+
+
+def _await_download(context, body):
+    """Wait for one HTTP download, and stop waiting when this turn is cancelled."""
+
+    from microcode.agent.cancel import run_cancellable
+
+    return run_cancellable(getattr(context, "cancel", None), body)
 
 
 def _download(url: str) -> tuple[str, str, int]:

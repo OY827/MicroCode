@@ -37,6 +37,12 @@ def _parse_sse(text: str) -> list[dict]:
     return events
 
 
+def _live_client(app) -> TestClient:
+    client = TestClient(app)
+    client.__enter__()
+    return client
+
+
 def _open_session(client: TestClient) -> str:
     created = client.post("/api/sessions")
     assert created.status_code == 201
@@ -82,7 +88,7 @@ def _forbid_model(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_commands_endpoint_matches_slash_commands(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
-    client = TestClient(create_app(str(tmp_path), mock=True))
+    client = _live_client(create_app(str(tmp_path), mock=True))
 
     response = client.get("/api/commands")
 
@@ -95,7 +101,7 @@ def test_commands_endpoint_matches_slash_commands(tmp_path, monkeypatch: pytest.
 def test_status_readiness_compact_run_without_model(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
     _forbid_model(monkeypatch)
-    client = TestClient(create_app(str(tmp_path), mock=True))
+    client = _live_client(create_app(str(tmp_path), mock=True))
     session_id = _open_session(client)
 
     status = _run_text(client, session_id, "/status")
@@ -125,7 +131,7 @@ def test_status_readiness_compact_run_without_model(tmp_path, monkeypatch: pytes
 def test_unknown_slash_returns_400_with_command_name(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
     _forbid_model(monkeypatch)
-    client = TestClient(create_app(str(tmp_path), mock=True))
+    client = _live_client(create_app(str(tmp_path), mock=True))
     session_id = _open_session(client)
 
     rejected = client.post(f"/api/sessions/{session_id}/turns", json={"text": "/nosuchthing arg"})
@@ -138,7 +144,7 @@ def test_shortcut_ls_runs_without_model(tmp_path, monkeypatch: pytest.MonkeyPatc
     _block_network(monkeypatch)
     _forbid_model(monkeypatch)
     (tmp_path / "hello.txt").write_text("hi", encoding="utf-8")
-    client = TestClient(create_app(str(tmp_path), mock=True))
+    client = _live_client(create_app(str(tmp_path), mock=True))
     session_id = _open_session(client)
 
     events = _run_text(client, session_id, "/ls")
@@ -155,7 +161,7 @@ def test_shortcut_ls_runs_without_model(tmp_path, monkeypatch: pytest.MonkeyPatc
 def test_compact_keep_events_when_history_changes(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
     _forbid_model(monkeypatch)
-    client = TestClient(create_app(str(tmp_path), mock=True))
+    client = _live_client(create_app(str(tmp_path), mock=True))
     session_id = _open_session(client)
     path = tmp_path / ".microcode" / "sessions" / f"{session_id}.json"
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -195,7 +201,7 @@ def test_mcp_lists_configured_servers_without_connecting(tmp_path, monkeypatch: 
         json.dumps({"mcpServers": {"demo": {"command": "echo", "args": ["hi"]}}}),
         encoding="utf-8",
     )
-    client = TestClient(create_app(str(tmp_path), mock=True))
+    client = _live_client(create_app(str(tmp_path), mock=True))
     session_id = _open_session(client)
 
     events = _run_text(client, session_id, "/mcp")
@@ -208,7 +214,7 @@ def test_mcp_lists_configured_servers_without_connecting(tmp_path, monkeypatch: 
 def test_permissions_and_todos_commands_use_app_stores(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
     _forbid_model(monkeypatch)
-    client = TestClient(create_app(str(tmp_path), mock=True))
+    client = _live_client(create_app(str(tmp_path), mock=True))
     session_id = _open_session(client)
 
     permissions = _run_text(client, session_id, "/permissions")
@@ -227,7 +233,7 @@ def test_permissions_and_todos_commands_use_app_stores(tmp_path, monkeypatch: py
 def test_plan_control_views_and_toggles_current_session(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
     _forbid_model(monkeypatch)
-    client = TestClient(create_app(str(tmp_path), mock=True))
+    client = _live_client(create_app(str(tmp_path), mock=True))
     session_id = _open_session(client)
 
     shown = client.get(f"/api/sessions/{session_id}")
@@ -256,7 +262,7 @@ def test_write_approval_then_undo_and_redo(tmp_path, monkeypatch: pytest.MonkeyP
     _block_network(monkeypatch)
     _forbid_model(monkeypatch)
     app = create_app(str(tmp_path), mock=True)
-    client = TestClient(app)
+    client = _live_client(app)
     session_id = _open_session(client)
 
     started = client.post(
@@ -287,7 +293,7 @@ def test_changes_list_counts_lines_and_hand_edit_updates_them(tmp_path, monkeypa
     _block_network(monkeypatch)
     _forbid_model(monkeypatch)
     app = create_app(str(tmp_path), mock=True)
-    client = TestClient(app)
+    client = _live_client(app)
     session_id = _open_session(client)
     started = client.post(
         f"/api/sessions/{session_id}/turns",

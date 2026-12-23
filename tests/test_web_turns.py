@@ -1,3 +1,4 @@
+import asyncio
 import json
 import socket
 import threading
@@ -40,8 +41,14 @@ def _parse_sse(text: str) -> list[dict]:
     return events
 
 
+def _live_client(app) -> TestClient:
+    client = TestClient(app)
+    client.__enter__()
+    return client
+
+
 def _client(tmp_path) -> TestClient:
-    client = TestClient(create_app(str(tmp_path), mock=True))
+    client = _live_client(create_app(str(tmp_path), mock=True))
     client.timeout = httpx.Timeout(30.0)
     return client
 
@@ -95,6 +102,7 @@ def test_web_turn_events_distinguish_user_thinking_text_tools_final_and_error(
     assert "tool_start" in names
     assert "tool_result" in names
     assert "final" in names
+    assert "tool_output" not in names or names.index("tool_start") < names.index("tool_result")
     assert names[-1] == "done"
     assert events[-1]["data"].get("stop_reason") == "no_tool_calls"
 
@@ -118,14 +126,14 @@ def test_web_turn_events_distinguish_user_thinking_text_tools_final_and_error(
 def test_mock_turn_emits_tool_then_done_and_saves_messages(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
     captured: dict = {}
-    real = turns.run_user_turn
+    real = turns.arun_user_turn
 
-    def record(**kwargs):
-        result = real(**kwargs)
+    async def record(**kwargs):
+        result = await real(**kwargs)
         captured["messages"] = result
         return result
 
-    monkeypatch.setattr(turns, "run_user_turn", record)
+    monkeypatch.setattr(turns, "arun_user_turn", record)
     client = _client(tmp_path)
     session_id = _open_session(client)
 
@@ -171,7 +179,7 @@ def test_start_turn_sweeps_stale_turns(tmp_path, monkeypatch: pytest.MonkeyPatch
     stale.finished_at = time.monotonic() - turns.FINISHED_TURN_TTL - 1
     stale.finished.set()
     app.state.turns[stale.id] = stale
-    client = TestClient(app)
+    client = _live_client(app)
     client.timeout = httpx.Timeout(30.0)
     session_id = _open_session(client)
 
@@ -190,14 +198,14 @@ def test_second_turn_is_rejected_until_done(tmp_path, monkeypatch: pytest.Monkey
     _block_network(monkeypatch)
     entered = threading.Event()
     release = threading.Event()
-    real = turns.run_user_turn
+    real = turns.arun_user_turn
 
-    def blocked(**kwargs):
+    async def blocked(**kwargs):
         entered.set()
-        assert release.wait(5)
-        return real(**kwargs)
+        assert await asyncio.to_thread(release.wait, 5)
+        return await real(**kwargs)
 
-    monkeypatch.setattr(turns, "run_user_turn", blocked)
+    monkeypatch.setattr(turns, "arun_user_turn", blocked)
     client = _client(tmp_path)
     session_id = _open_session(client)
     first = client.post(f"/api/sessions/{session_id}/turns", json={"text": "list the workspace"})

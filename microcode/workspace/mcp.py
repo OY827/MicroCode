@@ -4,11 +4,13 @@ import json
 import os
 import subprocess
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from queue import Empty, Queue
 from typing import Any
 
+from microcode.agent.cancel import TurnCancelled
 from microcode.tools.registry import ToolDefinition, ToolResult
 
 MCP_CONFIG_NAME = "mcp.json"
@@ -96,31 +98,49 @@ class StdioMcpClient:
         tools = result.get("tools") or []
         return [item for item in tools if isinstance(item, dict)]
 
-    def call_tool(self, name: str, arguments: Any) -> ToolResult:
+    def call_tool(self, name: str, arguments: Any, cancel: Any = None) -> ToolResult:
         payload = arguments if isinstance(arguments, dict) else {}
         result = self.request(
             "tools/call",
             {"name": name, "arguments": payload},
             timeout_seconds=60.0,
+            cancel=cancel,
         )
         return _format_tool_result(result)
 
-    def request(self, method: str, params: Any, timeout_seconds: float = 15.0) -> Any:
+    def request(
+        self,
+        method: str,
+        params: Any,
+        timeout_seconds: float = 15.0,
+        cancel: Any = None,
+    ) -> Any:
         message_id = self._next_id
         self._next_id += 1
         waiter: Queue[Any] = Queue(maxsize=1)
         with self._lock:
             self._pending[message_id] = waiter
         self.send({"jsonrpc": JSONRPC_VERSION, "id": message_id, "method": method, "params": params})
-        try:
-            message = waiter.get(timeout=timeout_seconds)
-        except Empty as error:
-            with self._lock:
-                self._pending.pop(message_id, None)
-            extra = "\n".join(self.stderr_lines)
-            raise RuntimeError(
-                f'MCP {self.server_name}: timeout on {method}' + (f"\n{extra}" if extra else "")
-            ) from error
+        deadline = time.monotonic() + float(timeout_seconds)
+        message: Any = None
+        while True:
+            if cancel is not None and getattr(cancel, "is_cancelled", lambda: False)():
+                with self._lock:
+                    self._pending.pop(message_id, None)
+                raise TurnCancelled()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                with self._lock:
+                    self._pending.pop(message_id, None)
+                extra = "\n".join(self.stderr_lines)
+                raise RuntimeError(
+                    f'MCP {self.server_name}: timeout on {method}' + (f"\n{extra}" if extra else "")
+                )
+            try:
+                message = waiter.get(timeout=min(0.05, remaining))
+                break
+            except Empty:
+                continue
         if message.get("error"):
             err = message["error"]
             text = err.get("message") if isinstance(err, dict) else str(err)
@@ -335,9 +355,11 @@ def _wrap_tool(client: StdioMcpClient, server_name: str, descriptor: dict[str, A
     if not isinstance(schema, dict):
         schema = {"type": "object", "additionalProperties": True}
 
-    def _run(input_data: Any, _context: Any, *, _client=client, _name=remote_name) -> ToolResult:
+    def _run(input_data: Any, context: Any, *, _client=client, _name=remote_name) -> ToolResult:
         try:
-            return _client.call_tool(_name, input_data)
+            return _client.call_tool(_name, input_data, cancel=getattr(context, "cancel", None))
+        except TurnCancelled:
+            raise
         except Exception as error:  # noqa: BLE001
             return ToolResult(ok=False, output=str(error))
 

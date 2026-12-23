@@ -96,6 +96,9 @@ class ScriptedModel:
         self.calls = 0
         self.seen_calls: list[tuple[str, object]] = []
 
+    async def anext(self, messages, on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+        return self.next(messages, on_text_delta=on_text_delta)
+
     def next(self, messages, on_text_delta=None) -> AgentStep:
         step = self._steps[self.calls]
         self.calls += 1

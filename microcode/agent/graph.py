@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import threading
 import time
 from typing import Annotated, Any, Callable, TypedDict
 
@@ -7,6 +9,7 @@ from langchain_core.messages import RemoveMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES, add_messages
 from langgraph.types import Send
+from langgraph.utils.runnable import RunnableCallable
 
 from microcode.agent.cancel import TurnCancel, TurnCancelled, run_cancellable
 from microcode.agent.events import emit_event, thinking_text
@@ -79,6 +82,71 @@ def run_graph_turn(
     this session continues from the saved messages.
     """
 
+    return _run_coro_sync(
+        arun_graph_turn(
+            model=model,
+            tools=tools,
+            messages=messages,
+            cwd=cwd,
+            max_steps=max_steps,
+            on_tool_start=on_tool_start,
+            on_tool_result=on_tool_result,
+            on_assistant_message=on_assistant_message,
+            on_text_delta=on_text_delta,
+            on_write_preview=on_write_preview,
+            on_approve=on_approve,
+            on_revise_write=on_revise_write,
+            on_ask_user=on_ask_user,
+            checkpoint=checkpoint,
+            compact_max_chars=compact_max_chars,
+            on_compact=on_compact,
+            permissions=permissions,
+            todos=todos,
+            jobs=jobs,
+            usage=usage,
+            permission_mode=permission_mode,
+            tape=tape,
+            thread_id=thread_id,
+            timeout_scope=timeout_scope,
+            on_event=on_event,
+            plan_only=plan_only,
+            cancel=cancel,
+        )
+    )
+
+
+async def arun_graph_turn(
+    *,
+    model: ModelAdapter,
+    tools: ToolRegistry,
+    messages: list[ChatMessage],
+    cwd: str,
+    max_steps: int = 20,
+    on_tool_start: Callable[[str, dict], None] | None = None,
+    on_tool_result: Callable[[str, str, bool], None] | None = None,
+    on_assistant_message: Callable[[str], None] | None = None,
+    on_text_delta: Callable[[str], None] | None = None,
+    on_write_preview: Callable[[str, str], None] | None = None,
+    on_approve: Callable[[str], Any] | None = None,
+    on_revise_write: Callable[[str, str, str], Any] | None = None,
+    on_ask_user: Callable[[str], str] | None = None,
+    checkpoint: Any = None,
+    compact_max_chars: int | None = None,
+    on_compact: Callable[[CompactReport], None] | None = None,
+    permissions: Any = None,
+    todos: Any = None,
+    jobs: Any = None,
+    usage: Any = None,
+    permission_mode: str = "ask",
+    tape: TurnTape | None = None,
+    thread_id: str | None = None,
+    timeout_scope: Any = None,
+    on_event: Callable[[AgentEvent], None] | None = None,
+    plan_only: bool = False,
+    cancel: TurnCancel | None = None,
+) -> list[ChatMessage]:
+    """Async default-graph turn. CLI / TUI keep calling the sync wrapper."""
+
     kwargs = dict(
         model=model,
         tools=tools,
@@ -117,13 +185,13 @@ def run_graph_turn(
         with open_graph_saver(cwd) as saver:
             app = compile_turn_graph(**kwargs, checkpointer=saver)
             config = {"configurable": {"thread_id": thread_id}, "recursion_limit": limit}
-            final = _finish_paused_turn(app, config, messages)
+            final = await _finish_paused_turn(app, config, messages)
             if final is None:
-                final = app.invoke(_resume_input(app, config, messages), config=config)
+                final = await app.ainvoke(await _aresume_input(app, config, messages), config=config)
             return chat_messages_from_langchain(list(final["messages"]))
 
     app = compile_turn_graph(**kwargs)
-    final = app.invoke(
+    final = await app.ainvoke(
         {
             "messages": to_langchain_messages(messages),
             "step": 0,
@@ -138,7 +206,7 @@ def run_graph_turn(
     return chat_messages_from_langchain(list(final["messages"]))
 
 
-def _finish_paused_turn(app: Any, config: dict, messages: list[ChatMessage]) -> dict | None:
+async def _finish_paused_turn(app: Any, config: dict, messages: list[ChatMessage]) -> dict | None:
     """Continue a checkpoint that still has a node to run.
 
     A finished turn has an empty next tuple. Passing new input there resets
@@ -146,17 +214,20 @@ def _finish_paused_turn(app: Any, config: dict, messages: list[ChatMessage]) -> 
     those values stay as the last node left them.
     """
 
-    snapshot = app.get_state(config)
+    snapshot = await app.aget_state(config)
     if not tuple(snapshot.next or ()):
         return None
     existing = list((snapshot.values or {}).get("messages") or [])
     stored = chat_messages_from_langchain(existing) if existing else []
     followup = _followup_after_pause(stored, messages)
-    final = app.invoke(None, config)
+    final = await app.ainvoke(None, config)
     if followup is None:
         return final
     resumed = chat_messages_from_langchain(list(final["messages"]))
-    return app.invoke(_resume_input(app, config, _apply_followup(resumed, followup)), config=config)
+    return await app.ainvoke(
+        await _aresume_input(app, config, _apply_followup(resumed, followup)),
+        config=config,
+    )
 
 
 def _followup_after_pause(stored: list[ChatMessage], incoming: list[ChatMessage]) -> dict | None:
@@ -205,6 +276,19 @@ def _resume_input(app: Any, config: dict, messages: list[ChatMessage]) -> dict:
     existing = list((snapshot.values or {}).get("messages") or [])
     if existing:
         stored = chat_messages_from_langchain(existing)
+    return _resume_payload(stored, messages)
+
+
+async def _aresume_input(app: Any, config: dict, messages: list[ChatMessage]) -> dict:
+    stored: list[ChatMessage] = []
+    snapshot = await app.aget_state(config)
+    existing = list((snapshot.values or {}).get("messages") or [])
+    if existing:
+        stored = chat_messages_from_langchain(existing)
+    return _resume_payload(stored, messages)
+
+
+def _resume_payload(stored: list[ChatMessage], messages: list[ChatMessage]) -> dict:
     if not stored:
         incoming = to_langchain_messages(messages)
     elif messages[: len(stored)] == stored:
@@ -290,7 +374,17 @@ def compile_turn_graph(
             cancel=cancel,
         )
 
-    def model_node(state: TurnState) -> dict[str, Any]:
+    def tool_context(call: ToolCall) -> ToolContext:
+        ctx = context()
+
+        def _on_output(chunk: str) -> None:
+            if chunk:
+                emit({"type": "tool_output", "name": call["toolName"], "text": chunk})
+
+        ctx.on_tool_output = _on_output
+        return ctx
+
+    async def model_node(state: TurnState) -> dict[str, Any]:
         current = chat_messages_from_langchain(list(state["messages"]))
         step = int(state["step"])
         if step >= max_steps:
@@ -309,6 +403,7 @@ def compile_turn_graph(
             }
 
         if cancel is not None and cancel.is_cancelled():
+            start = len(current)
             updated = _interrupt_turn(
                 current,
                 on_assistant_message=on_assistant_message,
@@ -317,7 +412,7 @@ def compile_turn_graph(
                 tape=tape,
             )
             emit_stop("cancelled")
-            return _message_update(updated[len(current) :], step=step + 1, route="end")
+            return _message_update(updated[start:], step=step + 1, route="end")
         compacted, report = compact_messages(current, max_chars=max_chars, cwd=cwd)
         if report.compacted and on_compact:
             on_compact(report)
@@ -346,14 +441,12 @@ def compile_turn_graph(
         try:
             wants_text = on_text_delta is not None or on_event is not None
             wants_thinking = on_event is not None
-            next_step = run_cancellable(
-                cancel,
-                lambda: _invoke_model(
-                    model,
-                    compacted,
-                    on_text_delta=emit_delta if wants_text else None,
-                    on_thinking_delta=emit_thinking_delta if wants_thinking else None,
-                ),
+            next_step = await _ainvoke_model(
+                model,
+                compacted,
+                on_text_delta=emit_delta if wants_text else None,
+                on_thinking_delta=emit_thinking_delta if wants_thinking else None,
+                cancel=cancel,
             )
             if tape is not None:
                 tape.record_model(
@@ -440,7 +533,7 @@ def compile_turn_graph(
             "held": [],
         }
 
-    def tool_node(state: TurnState) -> dict[str, Any]:
+    async def tool_node(state: TurnState) -> dict[str, Any]:
         """Run one write or mixed-batch call, then come back for the next.
 
         Each call is its own step so a checkpoint can sit between them. Resuming
@@ -502,9 +595,10 @@ def compile_turn_graph(
             )
             return _after_serial_call(state, call, result, rest)
         try:
-            produced = run_cancellable(
+            produced = await asyncio.to_thread(
+                run_cancellable,
                 cancel,
-                lambda: _invoke_tool_node(tools.node(), [call], context(), parallel=False),
+                lambda: _invoke_tool_node(tools.node(), [call], tool_context(call), parallel=False),
             )
         except (KeyboardInterrupt, TurnCancelled):
             updated = _interrupt_calls(
@@ -590,7 +684,7 @@ def compile_turn_graph(
             "route": "model",
         }
 
-    def run_tool(state: dict) -> dict[str, Any]:
+    async def run_tool(state: dict) -> dict[str, Any]:
         """One read-only call. Send schedules several of these in the same step."""
 
         call = state["call"]
@@ -626,9 +720,10 @@ def compile_turn_graph(
                 ]
             }
         try:
-            produced = run_cancellable(
+            produced = await asyncio.to_thread(
+                run_cancellable,
                 cancel,
-                lambda: _invoke_tool_node(tools.node(), [call], context(), parallel=False),
+                lambda: _invoke_tool_node(tools.node(), [call], tool_context(call), parallel=False),
             )
         except (KeyboardInterrupt, TurnCancelled):
             return {
@@ -753,9 +848,9 @@ def compile_turn_graph(
         return "tools"
 
     graph = StateGraph(TurnState)
-    graph.add_node("model", model_node)
-    graph.add_node("tools", tool_node)
-    graph.add_node("run_tool", run_tool)
+    graph.add_node("model", _async_node(model_node))
+    graph.add_node("tools", _async_node(tool_node))
+    graph.add_node("run_tool", _async_node(run_tool))
     graph.add_node("join_tools", join_tools)
     graph.add_edge(START, "model")
     graph.add_conditional_edges("model", after_model, ["tools", END])
@@ -770,7 +865,19 @@ def compile_turn_graph(
         lambda state: state["route"],
         {"model": "model", "tools": "tools", "end": END},
     )
-    return graph.compile(checkpointer=checkpointer)
+    from microcode.session.graph_store import async_checkpointer
+
+    return graph.compile(checkpointer=async_checkpointer(checkpointer))
+
+
+def _async_node(async_fn: Callable[..., Any]) -> RunnableCallable:
+    """Keep ainvoke on the event loop, and still allow existing sync invoke callers."""
+
+    def sync_fn(state: Any) -> Any:
+        return _run_coro_sync(async_fn(state))
+
+    sync_fn.__name__ = getattr(async_fn, "__name__", "node")
+    return RunnableCallable(sync_fn, async_fn, name=sync_fn.__name__)
 
 
 def _invoke_tool_node(node: Any, calls: list[ToolCall], context: Any, *, parallel: bool) -> list:
@@ -929,3 +1036,71 @@ def _invoke_model(
     if on_thinking_delta is not None and accepts_thinking:
         kwargs["on_thinking_delta"] = on_thinking_delta
     return model.next(messages, **kwargs)
+
+
+async def _ainvoke_model(
+    model: ModelAdapter,
+    messages: list[ChatMessage],
+    *,
+    on_text_delta: Callable[[str], None] | None = None,
+    on_thinking_delta: Callable[[str], None] | None = None,
+    cancel: TurnCancel | None = None,
+) -> Any:
+    """Call anext() when the adapter has it; otherwise fall back to next()."""
+
+    import inspect
+
+    if cancel is not None:
+        cancel.raise_if_cancelled()
+    anext = getattr(model, "anext", None)
+    if not callable(anext):
+        step = await asyncio.to_thread(
+            _invoke_model,
+            model,
+            messages,
+            on_text_delta=on_text_delta,
+            on_thinking_delta=on_thinking_delta,
+        )
+        if cancel is not None:
+            cancel.raise_if_cancelled()
+        return step
+    try:
+        params = inspect.signature(anext).parameters
+    except (TypeError, ValueError):
+        params = {}
+    kwargs: dict[str, Any] = {}
+    if on_text_delta is not None:
+        kwargs["on_text_delta"] = on_text_delta
+    accepts_thinking = "on_thinking_delta" in params or any(
+        item.kind == inspect.Parameter.VAR_KEYWORD for item in params.values()
+    )
+    if on_thinking_delta is not None and accepts_thinking:
+        kwargs["on_thinking_delta"] = on_thinking_delta
+    step = await anext(messages, **kwargs)
+    if cancel is not None:
+        cancel.raise_if_cancelled()
+    return step
+
+
+def _run_coro_sync(coro: Any) -> Any:
+    """Run one coroutine from the existing sync CLI / TUI entry points."""
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+
+    box: dict[str, Any] = {}
+
+    def worker() -> None:
+        try:
+            box["value"] = asyncio.run(coro)
+        except BaseException as error:  # noqa: BLE001
+            box["error"] = error
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    thread.join()
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
