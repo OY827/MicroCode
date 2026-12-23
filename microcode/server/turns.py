@@ -55,6 +55,7 @@ class Turn:
     # emit a summary token that is not stored in messages. Keep the event log
     # so that summary stays visible after the message list is refreshed.
     keep_events: bool = False
+    stop_reason: str = ""
 
     def emit(self, name: str, payload: dict) -> None:
         with self.lock:
@@ -171,6 +172,7 @@ def _run_turn(app, session: Session, text: str, turn: Turn) -> None:
                 "message_count": message_count,
                 "reload": turn.reload_messages,
                 "keep_events": turn.keep_events,
+                "stop_reason": turn.stop_reason,
             },
         )
         turn.finished.set()
@@ -199,6 +201,7 @@ def _run_model_turn(app, session: Session, text: str, turn: Turn, tools) -> int:
             "token",
             {"text": clip_text(str(content))},
         ),
+        on_event=lambda event: _emit_agent_event(turn, event),
         on_approve=lambda summary: _approve_answer(
             turn.wait_for_decision(
                 "approval_required",
@@ -306,6 +309,26 @@ def _model_for(app, tools, session: Session):
     from microcode.model.factory import create_model_adapter
 
     return create_model_adapter(load_model_config(), tools, stream=True)
+
+
+def _emit_agent_event(turn: Turn, event: dict) -> None:
+    """Map graph events onto SSE names the page can tell apart."""
+
+    kind = event.get("type")
+    if kind == "user_message":
+        turn.emit("user_message", {"text": clip_text(str(event.get("text") or ""))})
+        return
+    if kind == "thinking":
+        turn.emit("thinking", {"text": clip_text(str(event.get("text") or ""))})
+        return
+    if kind == "final":
+        turn.emit("final", {"text": clip_text(str(event.get("text") or ""))})
+        return
+    if kind == "error":
+        turn.emit("error", {"error": clip_text(str(event.get("text") or event.get("detail") or "error"))})
+        return
+    if kind == "stop":
+        turn.stop_reason = str(event.get("reason") or "")
 
 
 def _tool_result(turn: Turn, name: str, output: str, is_error: bool) -> None:

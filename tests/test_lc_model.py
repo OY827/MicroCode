@@ -107,6 +107,44 @@ def test_adapter_streams_text_deltas() -> None:
     assert step.content == "Hello"
 
 
+def test_adapter_streams_thinking_and_keeps_replay_blocks() -> None:
+    thinking = [{"type": "thinking", "thinking": "plan", "signature": "sig"}]
+
+    class ThinkingChat(ScriptedChatModel):
+        def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(
+                    content=[
+                        {"type": "thinking", "thinking": "plan", "signature": "sig", "index": 0},
+                        {"type": "text", "text": "Hello"},
+                    ]
+                )
+            )
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+            return ChatResult(
+                generations=[
+                    ChatGeneration(
+                        message=AIMessage(content=[*thinking, {"type": "text", "text": "Hello"}])
+                    )
+                ]
+            )
+
+    chat = ThinkingChat(replies=[AIMessage(content="unused")])
+    adapter = LangChainModelAdapter(chat, ToolRegistry([]), stream=True)
+    thinking_deltas: list[str] = []
+    text_deltas: list[str] = []
+    step = adapter.next(
+        [{"role": "user", "content": "hi"}],
+        on_text_delta=text_deltas.append,
+        on_thinking_delta=thinking_deltas.append,
+    )
+    assert thinking_deltas == ["plan"]
+    assert text_deltas == ["Hello"]
+    assert step.thinking == thinking
+    assert step.content == "Hello"
+
+
 def test_adapter_passes_prior_tool_result() -> None:
     seen: list[ChatMessage] = []
 

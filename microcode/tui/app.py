@@ -493,6 +493,15 @@ def _tool_callbacks(state: ScreenState, rerender: Callable[[], None]) -> dict:
         state.push("progress", report.summary())
         rerender()
 
+    def on_event(event: dict) -> None:
+        kind = event.get("type")
+        if kind == "thinking" and event.get("text"):
+            state.push("progress", f"thinking: {event['text']}")
+            rerender()
+        elif kind == "stop" and event.get("reason"):
+            state.status = f"Stopped: {event['reason']}"
+            rerender()
+
     return {
         "on_tool_start": on_tool_start,
         "on_tool_result": on_tool_result,
@@ -500,6 +509,7 @@ def _tool_callbacks(state: ScreenState, rerender: Callable[[], None]) -> dict:
         "on_assistant_message": on_assistant_message,
         "on_write_preview": on_write_preview,
         "on_compact": on_compact,
+        "on_event": on_event,
     }
 
 

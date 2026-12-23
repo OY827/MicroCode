@@ -37,6 +37,28 @@ class TokenUsage:
     output_tokens: int = 0
 
 
+class AgentEvent(TypedDict, total=False):
+    """One process event from the default graph turn."""
+
+    type: Literal[
+        "user_message",
+        "thinking",
+        "text",
+        "tool_start",
+        "tool_result",
+        "final",
+        "error",
+        "stop",
+    ]
+    text: str
+    name: str
+    input: Any
+    output: str
+    is_error: bool
+    reason: str
+    detail: str
+
+
 @dataclass(slots=True)
 class AgentStep:
     """What the model decided to do this round: talk, or call tools."""
@@ -46,6 +68,7 @@ class AgentStep:
     calls: list[ToolCall] = field(default_factory=list)
     usage: TokenUsage | None = None
     thinking: list[dict[str, Any]] = field(default_factory=list)
+    stop_reason: str | None = None
 
 
 class ModelAdapter(Protocol):
@@ -59,4 +82,5 @@ class ModelAdapter(Protocol):
         self,
         messages: list[ChatMessage],
         on_text_delta: Callable[[str], None] | None = None,
+        on_thinking_delta: Callable[[str], None] | None = None,
     ) -> AgentStep: ...

@@ -1,7 +1,7 @@
 from microcode.model.mock import MockModelAdapter
 from microcode.app.repl import apply_local_command
 from microcode.tools.registry import ToolRegistry
-from microcode.tui.app import should_use_tui, submit_line, transcript_from_messages
+from microcode.tui.app import _run_turn, should_use_tui, submit_line, transcript_from_messages
 from microcode.tui.chrome import render_banner, render_permission_prompt
 from microcode.tui.commands import matching_slash_commands
 from microcode.tui.input_parser import KeyEvent, TextEvent, parse_input_chunk
@@ -190,6 +190,62 @@ def test_submit_line_help_and_collapse() -> None:
     assert submit_line(ctx, state, "/collapse", lambda: None) is False
     tools = [entry for entry in state.transcript if entry.kind == "tool"]
     assert tools[-1].collapsed is True
+
+
+def test_tui_events_show_thinking_text_and_tools(tmp_path) -> None:
+    from microcode.tools.registry import ToolDefinition, ToolResult
+    from microcode.types import AgentStep
+
+    class ThinkingThenList:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def next(self, messages, on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+            self.calls += 1
+            if self.calls == 1:
+                if on_thinking_delta is not None:
+                    on_thinking_delta("look first")
+                if on_text_delta is not None:
+                    on_text_delta("listing")
+                return AgentStep(
+                    type="tool_calls",
+                    content="listing",
+                    calls=[{"id": "1", "toolName": "list_files", "input": {}}],
+                    thinking=[{"type": "thinking", "thinking": "look first"}],
+                )
+            if on_text_delta is not None:
+                on_text_delta("done")
+            return AgentStep(type="assistant", content="done")
+
+    tools = ToolRegistry(
+        [
+            ToolDefinition(
+                name="list_files",
+                description="list",
+                input_schema={"type": "object", "properties": {}},
+                validator=lambda value: value,
+                run=lambda _value, _context: ToolResult(ok=True, output="microcode"),
+            )
+        ]
+    )
+    ctx = TuiContext(
+        model=ThinkingThenList(),
+        tools=tools,
+        messages=[{"role": "system", "content": "sys"}],
+        cwd=str(tmp_path),
+    )
+    state = ScreenState()
+    state.push("user", "list files")
+    _run_turn(ctx, state, "list files", lambda: None)
+    bodies = [entry.body for entry in state.transcript]
+    kinds = [entry.kind for entry in state.transcript]
+    assert any(entry.kind == "progress" and "thinking: look first" in entry.body for entry in state.transcript)
+    assert any(entry.kind == "assistant" and "listing" in entry.body for entry in state.transcript) or any(
+        "listing" in body for body in bodies
+    )
+    assert any(entry.kind == "tool" and entry.tool_name == "list_files" for entry in state.transcript)
+    assert "tool" in kinds
+    assert any(entry.kind == "assistant" and "done" in entry.body for entry in state.transcript)
 
 
 def test_submit_line_exit() -> None:

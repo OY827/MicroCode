@@ -22,11 +22,14 @@ class LangChainModelAdapter:
         self,
         messages: list[ChatMessage],
         on_text_delta: Any = None,
+        on_thinking_delta: Any = None,
     ) -> AgentStep:
         converted = to_langchain_messages(messages)
         runnable = self._bound()
-        if self.stream and on_text_delta is not None:
-            return agent_step_from_ai_message(_consume_stream(runnable, converted, on_text_delta))
+        if self.stream and (on_text_delta is not None or on_thinking_delta is not None):
+            return agent_step_from_ai_message(
+                _consume_stream(runnable, converted, on_text_delta, on_thinking_delta)
+            )
         return agent_step_from_ai_message(runnable.invoke(converted))
 
     def _bound(self) -> Any:
@@ -36,12 +39,20 @@ class LangChainModelAdapter:
         return self.chat.bind_tools(listed)
 
 
-def _consume_stream(runnable: Any, messages: list, on_text_delta) -> AIMessage:
+def _consume_stream(
+    runnable: Any,
+    messages: list,
+    on_text_delta,
+    on_thinking_delta=None,
+) -> AIMessage:
     chunks: list[AIMessageChunk] = []
     for chunk in runnable.stream(messages):
         piece = chunk if isinstance(chunk, AIMessageChunk) else AIMessageChunk(content=_chunk_text(chunk))
+        thinking = _chunk_thinking(piece)
+        if thinking and on_thinking_delta is not None:
+            on_thinking_delta(thinking)
         text = _chunk_text(piece)
-        if text:
+        if text and on_text_delta is not None:
             on_text_delta(text)
         chunks.append(piece)
     if not chunks:
@@ -56,4 +67,33 @@ def _chunk_text(chunk: Any) -> str:
     content = getattr(chunk, "content", "")
     if isinstance(content, str):
         return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and block.get("type") == "text":
+                parts.append(str(block.get("text", "")))
+        return "".join(parts)
     return ""
+
+
+def _chunk_thinking(chunk: Any) -> str:
+    content = getattr(chunk, "content", "")
+    parts: list[str] = []
+    if isinstance(content, list):
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "thinking":
+                text = str(block.get("thinking") or "")
+                if text:
+                    parts.append(text)
+            elif block.get("type") == "redacted_thinking":
+                parts.append("[redacted]")
+    extra = getattr(chunk, "additional_kwargs", None) or {}
+    if isinstance(extra, dict):
+        raw = extra.get("thinking") or extra.get("reasoning_content")
+        if isinstance(raw, str) and raw:
+            parts.append(raw)
+    return "".join(parts)

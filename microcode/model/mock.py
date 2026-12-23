@@ -31,7 +31,7 @@ class MockModelAdapter:
     and a default explore path so the loop can be tested offline.
     """
 
-    def next(self, messages: list[ChatMessage], on_text_delta=None) -> AgentStep:
+    def next(self, messages: list[ChatMessage], on_text_delta=None, on_thinking_delta=None) -> AgentStep:
         tool_result = _last_tool_result(messages)
         if tool_result is not None:
             last_call = _last_tool_name(messages)

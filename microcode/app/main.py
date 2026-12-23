@@ -67,6 +67,14 @@ def _print_compact(report) -> None:
     print(report.summary(), file=sys.stderr)
 
 
+def _print_event(event: dict) -> None:
+    kind = event.get("type")
+    if kind == "thinking" and event.get("text"):
+        print(f"[thinking] {event['text']}", file=sys.stderr)
+    elif kind == "stop" and event.get("reason"):
+        print(f"[stop] {event['reason']}", file=sys.stderr)
+
+
 def _ask_approval(summary: str) -> bool | str:
     print(f"? {summary}", file=sys.stderr)
     print("Approve? [y/N/a] ", end="", file=sys.stderr, flush=True)
@@ -238,6 +246,7 @@ def main(argv: list[str] | None = None) -> int:
         "on_text_delta": (lambda chunk: print(chunk, end="", flush=True))
         if not args.no_stream
         else None,
+        "on_event": _print_event,
     }
     store = SessionStore(cwd)
     memory = ProjectMemory(cwd, reranker=MemoryReranker.from_model(model))

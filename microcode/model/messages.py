@@ -115,9 +115,24 @@ def agent_step_from_ai_message(message: AIMessage) -> AgentStep:
     text = _message_text(message)
     usage = _usage_from_message(message)
     thinking = _thinking_blocks(message)
+    stop_reason = _stop_reason_from_message(message)
     if calls:
-        return AgentStep(type="tool_calls", content=text, calls=calls, usage=usage, thinking=thinking)
-    return AgentStep(type="assistant", content=text.strip(), calls=[], usage=usage, thinking=thinking)
+        return AgentStep(
+            type="tool_calls",
+            content=text,
+            calls=calls,
+            usage=usage,
+            thinking=thinking,
+            stop_reason=stop_reason,
+        )
+    return AgentStep(
+        type="assistant",
+        content=text.strip(),
+        calls=[],
+        usage=usage,
+        thinking=thinking,
+        stop_reason=stop_reason,
+    )
 
 
 def assistant_transcript(content: str, thinking: list | None = None) -> ChatMessage:
@@ -266,6 +281,19 @@ def _message_text(message: BaseMessage) -> str:
                 parts.append(str(block.get("text", "")))
         return "".join(parts)
     return ""
+
+
+def _stop_reason_from_message(message: AIMessage) -> str | None:
+    """Read a provider stop reason when LangChain kept one on the message."""
+
+    raw = getattr(message, "response_metadata", None) or {}
+    if not isinstance(raw, dict):
+        return None
+    for key in ("stop_reason", "finish_reason"):
+        value = raw.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
 
 
 def _usage_from_message(message: AIMessage) -> TokenUsage | None:

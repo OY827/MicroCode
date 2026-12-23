@@ -52,6 +52,69 @@ def _open_session(client: TestClient) -> str:
     return created.json()["id"]
 
 
+def test_web_turn_events_distinguish_user_thinking_text_tools_final_and_error(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _block_network(monkeypatch)
+    from microcode.types import AgentStep
+
+    class ThinkingThenTool:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def next(self, messages, on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+            self.calls += 1
+            if self.calls == 1:
+                if on_thinking_delta is not None:
+                    on_thinking_delta("plan the list")
+                if on_text_delta is not None:
+                    on_text_delta("listing")
+                return AgentStep(
+                    type="tool_calls",
+                    content="listing",
+                    calls=[{"id": "1", "toolName": "list_files", "input": {}}],
+                    thinking=[{"type": "thinking", "thinking": "plan the list"}],
+                )
+            if on_text_delta is not None:
+                on_text_delta("done")
+            return AgentStep(type="assistant", content="done")
+
+    monkeypatch.setattr(turns, "_model_for", lambda *_args, **_kwargs: ThinkingThenTool())
+    client = _client(tmp_path)
+    session_id = _open_session(client)
+    started = client.post(f"/api/sessions/{session_id}/turns", json={"text": "list the workspace"})
+    assert started.status_code == 202
+    turn_id = started.json()["turn_id"]
+    with client.stream("GET", f"/api/sessions/{session_id}/turns/{turn_id}/events") as response:
+        body = "".join(response.iter_text())
+    events = _parse_sse(body)
+    names = [item["event"] for item in events]
+    assert "user_message" in names
+    assert "thinking" in names
+    assert "token" in names
+    assert "tool_start" in names
+    assert "tool_result" in names
+    assert "final" in names
+    assert names[-1] == "done"
+    assert events[-1]["data"].get("stop_reason") == "no_tool_calls"
+
+    class Boom:
+        def next(self, messages, on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(turns, "_model_for", lambda *_args, **_kwargs: Boom())
+    failed = client.post(f"/api/sessions/{session_id}/turns", json={"text": "again"})
+    assert failed.status_code == 202
+    failed_id = failed.json()["turn_id"]
+    with client.stream("GET", f"/api/sessions/{session_id}/turns/{failed_id}/events") as response:
+        failed_body = "".join(response.iter_text())
+    failed_events = _parse_sse(failed_body)
+    failed_names = [item["event"] for item in failed_events]
+    assert "error" in failed_names
+    assert failed_events[-1]["event"] == "done"
+    assert failed_events[-1]["data"].get("stop_reason") == "error"
+
+
 def test_mock_turn_emits_tool_then_done_and_saves_messages(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
     captured: dict = {}

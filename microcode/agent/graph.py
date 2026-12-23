@@ -8,6 +8,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES, add_messages
 from langgraph.types import Send
 
+from microcode.agent.events import emit_event, thinking_text
 from microcode.agent.loop import INTERRUPTED_MESSAGE, _interrupt_turn
 from microcode.agent.compact import CompactReport, compact_limit, compact_messages
 from microcode.model.factory import model_label
@@ -20,7 +21,7 @@ from microcode.model.messages import (
 )
 from microcode.tools.registry import ToolContext, ToolRegistry, ToolResult
 from microcode.agent.tape import TurnTape, elapsed_ms
-from microcode.types import ChatMessage, ModelAdapter, ToolCall
+from microcode.types import AgentEvent, ChatMessage, ModelAdapter, ToolCall
 
 
 def _merge_outputs(left: list | None, right: list | None) -> list:
@@ -65,6 +66,7 @@ def run_graph_turn(
     tape: TurnTape | None = None,
     thread_id: str | None = None,
     timeout_scope: Any = None,
+    on_event: Callable[[AgentEvent], None] | None = None,
 ) -> list[ChatMessage]:
     """One user turn on a LangGraph. Nodes return only new messages.
 
@@ -95,7 +97,11 @@ def run_graph_turn(
         permission_mode=permission_mode,
         tape=tape,
         timeout_scope=timeout_scope,
+        on_event=on_event,
     )
+    user_text = _last_user_text(messages)
+    if user_text:
+        emit_event(on_event, {"type": "user_message", "text": user_text})
     # One serial tool call is one step, so the cap covers a batch rather than a single tools node.
     limit = max(max_steps * 32 + 32, 100)
     if thread_id:
@@ -226,11 +232,24 @@ def compile_turn_graph(
     tape: TurnTape | None = None,
     timeout_scope: Any = None,
     checkpointer: Any = None,
+    on_event: Callable[[AgentEvent], None] | None = None,
 ):
     """Compile the model/tool graph. Sub-agents invoke their own copy."""
 
     max_chars = compact_limit() if compact_max_chars is None else compact_max_chars
-    box = {"streamed": False}
+    box = {"streamed": False, "thinking_streamed": False, "stopped": False}
+
+    def emit(event: AgentEvent) -> None:
+        emit_event(on_event, event)
+
+    def emit_stop(reason: str, detail: str = "") -> None:
+        if box["stopped"]:
+            return
+        box["stopped"] = True
+        payload: AgentEvent = {"type": "stop", "reason": reason}
+        if detail:
+            payload["detail"] = detail
+        emit(payload)
 
     def context() -> ToolContext:
         return ToolContext(
@@ -260,6 +279,8 @@ def compile_turn_graph(
                 tape.record_stop("max_steps")
             if on_assistant_message:
                 on_assistant_message(fallback)
+            emit({"type": "final", "text": fallback})
+            emit_stop("max_steps")
             return {
                 "messages": to_langchain_messages([{"role": "assistant", "content": fallback}]),
                 "step": step,
@@ -275,17 +296,32 @@ def compile_turn_graph(
         replaced = compacted != current
 
         box["streamed"] = False
+        box["thinking_streamed"] = False
 
         def emit_delta(chunk: str) -> None:
             if not chunk:
                 return
             box["streamed"] = True
+            emit({"type": "text", "text": chunk})
             if on_text_delta:
                 on_text_delta(chunk)
 
+        def emit_thinking_delta(chunk: str) -> None:
+            if not chunk:
+                return
+            box["thinking_streamed"] = True
+            emit({"type": "thinking", "text": chunk})
+
         started = time.perf_counter()
         try:
-            next_step = model.next(compacted, on_text_delta=emit_delta if on_text_delta else None)
+            wants_text = on_text_delta is not None or on_event is not None
+            wants_thinking = on_event is not None
+            next_step = _invoke_model(
+                model,
+                compacted,
+                on_text_delta=emit_delta if wants_text else None,
+                on_thinking_delta=emit_thinking_delta if wants_thinking else None,
+            )
             if tape is not None:
                 tape.record_model(
                     model=model_label(model),
@@ -309,6 +345,7 @@ def compile_turn_graph(
                 streamed=box["streamed"],
                 tape=tape,
             )
+            emit_stop("cancelled")
             return _message_update(updated[start:], full=updated if replaced else None, step=step + 1, route="end")
         except Exception as error:  # noqa: BLE001
             fallback = f"Model API error ({type(error).__name__}): {error}"
@@ -316,9 +353,15 @@ def compile_turn_graph(
                 tape.record_stop("api_error", detail=type(error).__name__, duration_ms=elapsed_ms(started))
             if on_assistant_message:
                 on_assistant_message(fallback)
+            emit({"type": "error", "text": fallback, "detail": type(error).__name__})
+            emit_stop("error", detail=type(error).__name__)
             delta = [{"role": "assistant", "content": fallback}]
             full = [*compacted, *delta] if replaced else None
             return _message_update(delta, full=full, step=step + 1, route="end")
+
+        shown_thinking = thinking_text(next_step.thinking)
+        if shown_thinking and not box["thinking_streamed"]:
+            emit({"type": "thinking", "text": shown_thinking})
 
         if box["streamed"] and on_text_delta:
             on_text_delta("\n")
@@ -326,6 +369,10 @@ def compile_turn_graph(
         if next_step.type != "tool_calls" or not next_step.calls:
             if not box["streamed"] and on_assistant_message:
                 on_assistant_message(next_step.content)
+            if next_step.content and not box["streamed"]:
+                emit({"type": "text", "text": next_step.content})
+            emit({"type": "final", "text": next_step.content})
+            emit_stop(next_step.stop_reason or "no_tool_calls")
             delta = [assistant_transcript(next_step.content, next_step.thinking)]
             full = [*compacted, *delta] if replaced else None
             return _message_update(delta, full=full, step=step + 1, route="end")
@@ -354,6 +401,7 @@ def compile_turn_graph(
         call = pending[0]
         rest = pending[1:]
         started = time.perf_counter()
+        emit({"type": "tool_start", "name": call["toolName"], "input": call["input"]})
         if on_tool_start:
             on_tool_start(call["toolName"], call["input"])
         if tools.find(call["toolName"]) is None:
@@ -364,6 +412,14 @@ def compile_turn_graph(
                 tape=tape,
                 on_tool_result=on_tool_result,
                 duration_ms=elapsed_ms(started),
+            )
+            emit(
+                {
+                    "type": "tool_result",
+                    "name": call["toolName"],
+                    "output": result.output,
+                    "is_error": True,
+                }
             )
             return _message_update(
                 _tool_messages(call, result),
@@ -383,6 +439,7 @@ def compile_turn_graph(
                 on_tool_result=on_tool_result,
                 tape=tape,
             )
+            emit_stop("cancelled")
             return _message_update(updated, step=state["step"], route="end", pending=[])
         except Exception as error:
             result = ToolResult(ok=False, output=f"{call['toolName']} error: {error}")
@@ -392,6 +449,14 @@ def compile_turn_graph(
                 tape=tape,
                 on_tool_result=on_tool_result,
                 duration_ms=elapsed_ms(started),
+            )
+            emit(
+                {
+                    "type": "tool_result",
+                    "name": call["toolName"],
+                    "output": result.output,
+                    "is_error": True,
+                }
             )
             return _message_update(
                 _tool_messages(call, result),
@@ -409,6 +474,14 @@ def compile_turn_graph(
             on_tool_result=on_tool_result,
             duration_ms=elapsed_ms(started),
         )
+        emit(
+            {
+                "type": "tool_result",
+                "name": call["toolName"],
+                "output": result.output,
+                "is_error": not result.ok,
+            }
+        )
         return _message_update(
             _tool_messages(call, result),
             step=state["step"],
@@ -421,6 +494,7 @@ def compile_turn_graph(
 
         call = state["call"]
         started = time.perf_counter()
+        emit({"type": "tool_start", "name": call["toolName"], "input": call["input"]})
         if on_tool_start:
             on_tool_start(call["toolName"], call["input"])
         try:
@@ -482,6 +556,14 @@ def compile_turn_graph(
                 on_tool_result=on_tool_result,
                 duration_ms=item.get("duration_ms") if isinstance(item.get("duration_ms"), int) else None,
             )
+            emit(
+                {
+                    "type": "tool_result",
+                    "name": call["toolName"],
+                    "output": result.output,
+                    "is_error": not result.ok,
+                }
+            )
             delta.extend(_tool_messages(call, result))
             interrupted = interrupted or bool(item["interrupted"])
         if interrupted:
@@ -493,6 +575,7 @@ def compile_turn_graph(
                 tape=tape,
             )
             delta = updated
+            emit_stop("cancelled")
         return {
             "messages": to_langchain_messages(delta),
             "outputs": None,
@@ -614,3 +697,36 @@ def _message_update(
 
 def _replace_messages(messages: list[ChatMessage]) -> list:
     return [RemoveMessage(id=REMOVE_ALL_MESSAGES), *to_langchain_messages(messages)]
+
+
+def _last_user_text(messages: list[ChatMessage]) -> str:
+    for message in reversed(messages):
+        if message.get("role") == "user":
+            return str(message.get("content") or "")
+    return ""
+
+
+def _invoke_model(
+    model: ModelAdapter,
+    messages: list[ChatMessage],
+    *,
+    on_text_delta: Callable[[str], None] | None = None,
+    on_thinking_delta: Callable[[str], None] | None = None,
+) -> Any:
+    """Call next() with thinking only when the adapter accepts that argument."""
+
+    import inspect
+
+    try:
+        params = inspect.signature(model.next).parameters
+    except (TypeError, ValueError):
+        params = {}
+    kwargs: dict[str, Any] = {}
+    if on_text_delta is not None:
+        kwargs["on_text_delta"] = on_text_delta
+    accepts_thinking = "on_thinking_delta" in params or any(
+        item.kind == inspect.Parameter.VAR_KEYWORD for item in params.values()
+    )
+    if on_thinking_delta is not None and accepts_thinking:
+        kwargs["on_thinking_delta"] = on_thinking_delta
+    return model.next(messages, **kwargs)

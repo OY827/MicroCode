@@ -213,7 +213,9 @@ function blocksFromEvents(events) {
       const last = blocks[blocks.length - 1]
       if (last?.type === 'token') last.text += ev.data.text || ''
       else blocks.push({ type: 'token', text: ev.data.text || '' })
-    } else if (ev.event === 'done') {
+    } else if (ev.event === 'thinking') {
+      blocks.push({ type: 'thinking', text: ev.data.text || '' })
+    } else if (ev.event === 'user_message' || ev.event === 'final' || ev.event === 'done') {
       continue
     } else {
       blocks.push({ type: 'event', ev })
@@ -273,6 +275,7 @@ function EventLine({ ev }) {
   if (event === 'ask_required') return <div className="ev ask">question: {data.question}</div>
   if (event === 'cancelled') return <div className="ev cancelled">cancelled</div>
   if (event === 'error') return <div className="ev error">{data.error}</div>
+  if (event === 'thinking') return <div className="ev thinking">{data.text}</div>
   return null
 }
 
@@ -417,7 +420,7 @@ export default function App() {
           setRunning(false)
         }
       }
-      for (const n of ['token', 'tool_start', 'tool_result', 'approval_required', 'ask_required', 'done', 'cancelled', 'error']) {
+      for (const n of ['token', 'tool_start', 'tool_result', 'approval_required', 'ask_required', 'done', 'cancelled', 'error', 'user_message', 'thinking', 'final']) {
         es.addEventListener(n, handle(n))
       }
       es.onerror = () => {
@@ -698,6 +701,7 @@ export default function App() {
           )}
           {blocksFromEvents(events).map((block, i) => {
             if (block.type === 'token') return <div key={`t-${i}`} className="ev token">{block.text}</div>
+            if (block.type === 'thinking') return <div key={`h-${i}`} className="ev thinking">{block.text}</div>
             if (block.type === 'activity') return <ActivityBlock key={`e-${i}`} phase={block.phase} steps={block.steps} />
             return <EventLine key={`v-${i}`} ev={block.ev} />
           })}
