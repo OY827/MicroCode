@@ -38,6 +38,8 @@ class TurnState(TypedDict):
     pending: list
     route: str
     outputs: Annotated[list, _merge_outputs]
+    batch: list
+    held: list
 
 
 def run_graph_turn(
@@ -123,6 +125,8 @@ def run_graph_turn(
             "pending": [],
             "route": "model",
             "outputs": None,
+            "batch": [],
+            "held": [],
         },
         config={"recursion_limit": limit},
     )
@@ -204,7 +208,15 @@ def _resume_input(app: Any, config: dict, messages: list[ChatMessage]) -> dict:
         incoming = [RemoveMessage(id=REMOVE_ALL_MESSAGES), *to_langchain_messages(messages)]
     else:
         incoming = to_langchain_messages(messages)
-    return {"messages": incoming, "step": 0, "pending": [], "route": "model", "outputs": None}
+    return {
+        "messages": incoming,
+        "step": 0,
+        "pending": [],
+        "route": "model",
+        "outputs": None,
+        "batch": [],
+        "held": [],
+    }
 
 
 def compile_turn_graph(
@@ -378,6 +390,7 @@ def compile_turn_graph(
             return _message_update(delta, full=full, step=step + 1, route="end")
 
         calls = calls_carrying_thinking(next_step.calls, next_step.thinking)
+        batch = list(calls) if _should_split_batch(calls) else []
         if replaced:
             return {
                 "messages": _replace_messages(compacted),
@@ -385,8 +398,17 @@ def compile_turn_graph(
                 "pending": calls,
                 "route": "tools",
                 "outputs": None,
+                "batch": batch,
+                "held": [],
             }
-        return {"step": step + 1, "pending": calls, "route": "tools", "outputs": None}
+        return {
+            "step": step + 1,
+            "pending": calls,
+            "route": "tools",
+            "outputs": None,
+            "batch": batch,
+            "held": [],
+        }
 
     def tool_node(state: TurnState) -> dict[str, Any]:
         """Run one write or mixed-batch call, then come back for the next.
@@ -421,12 +443,7 @@ def compile_turn_graph(
                     "is_error": True,
                 }
             )
-            return _message_update(
-                _tool_messages(call, result),
-                step=state["step"],
-                route="tools" if rest else "model",
-                pending=rest,
-            )
+            return _after_serial_call(state, call, result, rest)
         try:
             produced = _invoke_tool_node(tools.node(), [call], context(), parallel=False)
         except KeyboardInterrupt:
@@ -458,12 +475,7 @@ def compile_turn_graph(
                     "is_error": True,
                 }
             )
-            return _message_update(
-                _tool_messages(call, result),
-                step=state["step"],
-                route="tools" if rest else "model",
-                pending=rest,
-            )
+            return _after_serial_call(state, call, result, rest)
         message = produced[-1]
         text = message.content if isinstance(getattr(message, "content", ""), str) else str(message.content)
         result = ToolResult(ok=getattr(message, "status", None) != "error", output=text)
@@ -482,12 +494,44 @@ def compile_turn_graph(
                 "is_error": not result.ok,
             }
         )
-        return _message_update(
-            _tool_messages(call, result),
-            step=state["step"],
-            route="tools" if rest else "model",
-            pending=rest,
-        )
+        return _after_serial_call(state, call, result, rest)
+
+    def _after_serial_call(state: TurnState, call: ToolCall, result: ToolResult, rest: list) -> dict[str, Any]:
+        batch = list(state.get("batch") or [])
+        if not batch:
+            return _message_update(
+                _tool_messages(call, result),
+                step=state["step"],
+                route="tools" if rest else "model",
+                pending=rest,
+            )
+        held = [
+            *(state.get("held") or []),
+            {
+                "index": _call_index(batch, call),
+                "call": call,
+                "output": result.output,
+                "ok": result.ok,
+                "interrupted": False,
+            },
+        ]
+        if rest:
+            return {
+                "pending": rest,
+                "held": held,
+                "batch": batch,
+                "step": state["step"],
+                "route": "tools",
+            }
+        return {
+            "messages": to_langchain_messages(_held_messages(batch, held)),
+            "pending": [],
+            "held": [],
+            "batch": [],
+            "outputs": None,
+            "step": state["step"],
+            "route": "model",
+        }
 
     def run_tool(state: dict) -> dict[str, Any]:
         """One read-only call. Send schedules several of these in the same step."""
@@ -566,7 +610,10 @@ def compile_turn_graph(
             )
             delta.extend(_tool_messages(call, result))
             interrupted = interrupted or bool(item["interrupted"])
+        batch = list(state.get("batch") or [])
         if interrupted:
+            if batch:
+                delta = _held_messages(batch, packed)
             updated = _interrupt_turn(
                 delta,
                 on_assistant_message=on_assistant_message,
@@ -576,18 +623,44 @@ def compile_turn_graph(
             )
             delta = updated
             emit_stop("cancelled")
+            return {
+                "messages": to_langchain_messages(delta),
+                "outputs": None,
+                "pending": [],
+                "held": [],
+                "batch": [],
+                "step": state["step"],
+                "route": "end",
+            }
+        if batch:
+            writes = [call for call in batch if not _is_read_call(call)]
+            if writes:
+                return {
+                    "outputs": None,
+                    "pending": writes,
+                    "held": packed,
+                    "batch": batch,
+                    "step": state["step"],
+                    "route": "tools",
+                }
+            delta = _held_messages(batch, packed)
         return {
             "messages": to_langchain_messages(delta),
             "outputs": None,
             "pending": [],
+            "held": [],
+            "batch": [],
             "step": state["step"],
-            "route": "end" if interrupted else "model",
+            "route": "model",
         }
 
     def after_model(state: TurnState):
         if state["route"] != "tools":
             return END
         pending = list(state["pending"])
+        reads = [(index, call) for index, call in enumerate(pending) if _is_read_call(call)]
+        if list(state.get("batch") or []) and len(reads) >= 2:
+            return [Send("run_tool", {"call": call, "index": index}) for index, call in reads]
         if _can_run_in_parallel(pending):
             return [Send("run_tool", {"call": call, "index": index}) for index, call in enumerate(pending)]
         return "tools"
@@ -605,7 +678,11 @@ def compile_turn_graph(
         lambda state: state["route"],
         {"model": "model", "end": END, "tools": "tools"},
     )
-    graph.add_conditional_edges("join_tools", lambda state: state["route"], {"model": "model", "end": END})
+    graph.add_conditional_edges(
+        "join_tools",
+        lambda state: state["route"],
+        {"model": "model", "tools": "tools", "end": END},
+    )
     return graph.compile(checkpointer=checkpointer)
 
 
@@ -636,12 +713,41 @@ def _invoke_tool_node(node: Any, calls: list[ToolCall], context: Any, *, paralle
     return list(result["messages"])
 
 
+def _is_read_call(call: ToolCall) -> bool:
+    from microcode.tools.task import READ_ONLY_TOOLS
+
+    return str(call.get("toolName") or "") in READ_ONLY_TOOLS
+
+
+def _should_split_batch(calls: list[ToolCall]) -> bool:
+    reads = [call for call in calls if _is_read_call(call)]
+    return len(reads) >= 2 and len(reads) < len(calls)
+
+
 def _can_run_in_parallel(calls: list[ToolCall]) -> bool:
     if len(calls) < 2:
         return False
-    from microcode.tools.task import READ_ONLY_TOOLS
+    return all(_is_read_call(call) for call in calls)
 
-    return all(str(call.get("toolName") or "") in READ_ONLY_TOOLS for call in calls)
+
+def _call_index(batch: list[ToolCall], call: ToolCall) -> int:
+    call_id = str(call.get("id") or "")
+    for index, item in enumerate(batch):
+        if str(item.get("id") or "") == call_id and item.get("toolName") == call.get("toolName"):
+            return index
+    return len(batch)
+
+
+def _held_messages(batch: list[ToolCall], held: list[dict]) -> list[ChatMessage]:
+    by_index = {int(item["index"]): item for item in held}
+    delta: list[ChatMessage] = []
+    for index, call in enumerate(batch):
+        item = by_index.get(index)
+        if item is None:
+            continue
+        result = ToolResult(ok=bool(item["ok"]), output=str(item["output"]))
+        delta.extend(_tool_messages(call, result))
+    return delta
 
 
 def _tool_messages(call: ToolCall, result: ToolResult) -> list[ChatMessage]:

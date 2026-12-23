@@ -99,7 +99,7 @@
 - [x] 1.8 新建 `tests/test_agent_events.py`，并补充 `tests/test_web_turns.py`、`tests/test_tui.py`、`tests/test_lc_model.py` 中与事件和 thinking 相关的用例。
 - [x] 1.9 运行 `pytest tests/test_agent_events.py tests/test_web_turns.py tests/test_tui.py tests/test_lc_model.py tests/test_agent_loop.py tests/test_lc_graph.py`，并运行本父任务中的 CLI `--mock` 命令。
 
-### [ ] 2.0 让同一批工具先并发读类，再按原顺序串行写类
+### [~] 2.0 让同一批工具先并发读类，再按原顺序串行写类
 
 #### 2.0 Proof Artifact(s)
 
@@ -111,13 +111,13 @@
 
 #### 2.0 Tasks
 
-- [ ] 2.1 继续用 `microcode/tools/task.py` 里的现有只读名单判断读类。名单外工具一律当写类。
-- [ ] 2.2 修改默认图路径：同一批里有多个读类工具时，先并发执行这些读类工具。
-- [ ] 2.3 同一批里的写类工具必须等该批读类全部完成后，再按模型给出的原顺序串行执行。
-- [ ] 2.4 回填给模型的工具结果保持模型原来的调用顺序，不按完成先后重排。
-- [ ] 2.5 只有一个工具，或该批没有可并发的多个读类工具时，保持现有执行方式。
-- [ ] 2.6 新建 `tests/test_tool_batch.py`，覆盖读类并发、混合批次、写类名单、单工具批次和回填顺序。
-- [ ] 2.7 运行 `pytest tests/test_tool_batch.py tests/test_lc_graph.py`。
+- [x] 2.1 继续用 `microcode/tools/task.py` 里的现有只读名单判断读类。名单外工具一律当写类。
+- [x] 2.2 修改默认图路径：同一批里有多个读类工具时，先并发执行这些读类工具。
+- [x] 2.3 同一批里的写类工具必须等该批读类全部完成后，再按模型给出的原顺序串行执行。
+- [x] 2.4 回填给模型的工具结果保持模型原来的调用顺序，不按完成先后重排。
+- [x] 2.5 只有一个工具，或该批没有可并发的多个读类工具时，保持现有执行方式。
+- [x] 2.6 新建 `tests/test_tool_batch.py`，覆盖读类并发、混合批次、写类名单、单工具批次和回填顺序。
+- [x] 2.7 运行 `pytest tests/test_tool_batch.py tests/test_lc_graph.py`。
 
 ### [ ] 3.0 增加独立的 plan-only 开关、写类拦截和计划审批
 
