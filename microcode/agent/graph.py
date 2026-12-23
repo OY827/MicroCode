@@ -384,6 +384,21 @@ def compile_turn_graph(
                 tape=tape,
             )
             return _message_update(updated, step=state["step"], route="end", pending=[])
+        except Exception as error:
+            result = ToolResult(ok=False, output=f"{call['toolName']} error: {error}")
+            _record_tool(
+                call,
+                result,
+                tape=tape,
+                on_tool_result=on_tool_result,
+                duration_ms=elapsed_ms(started),
+            )
+            return _message_update(
+                _tool_messages(call, result),
+                step=state["step"],
+                route="tools" if rest else "model",
+                pending=rest,
+            )
         message = produced[-1]
         text = message.content if isinstance(getattr(message, "content", ""), str) else str(message.content)
         result = ToolResult(ok=getattr(message, "status", None) != "error", output=text)
@@ -419,6 +434,19 @@ def compile_turn_graph(
                         "output": INTERRUPTED_MESSAGE,
                         "ok": False,
                         "interrupted": True,
+                        "duration_ms": elapsed_ms(started),
+                    }
+                ]
+            }
+        except Exception as error:
+            return {
+                "outputs": [
+                    {
+                        "index": state["index"],
+                        "call": call,
+                        "output": f"{call['toolName']} error: {error}",
+                        "ok": False,
+                        "interrupted": False,
                         "duration_ms": elapsed_ms(started),
                     }
                 ]

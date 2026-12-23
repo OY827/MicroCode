@@ -503,6 +503,8 @@ class ToolRegistry:
             message = _invoke_tool(self.node(), tool_name, args, context)
         except (KeyboardInterrupt, SystemExit):
             raise
+        except Exception as error:
+            return ToolResult(ok=False, output=f"{tool_name} error: {error}")
         failed = getattr(message, "status", None) == "error"
         return ToolResult(ok=not failed, output=_text(message))
 
