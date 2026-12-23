@@ -148,7 +148,7 @@
 - [x] 3.9 新建 `tests/test_plan_only.py`，并补充会话、REPL、TUI、网页相关用例。
 - [x] 3.10 运行 `pytest tests/test_plan_only.py tests/test_permissions.py tests/test_session.py tests/test_repl.py tests/test_tui.py tests/test_web_commands.py tests/test_web_turns.py`，并运行本父任务中的 CLI `/plan` 命令。网页改动后运行 `npm run build`。
 
-### [~] 4.0 让三端都能在生成、执行和等待中取消，并保留现有超时
+### [x] 4.0 让三端都能在生成、执行和等待中取消，并保留现有超时
 
 #### 4.0 Proof Artifact(s)
 
