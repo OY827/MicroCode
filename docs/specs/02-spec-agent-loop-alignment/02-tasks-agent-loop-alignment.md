@@ -99,7 +99,7 @@
 - [x] 1.8 新建 `tests/test_agent_events.py`，并补充 `tests/test_web_turns.py`、`tests/test_tui.py`、`tests/test_lc_model.py` 中与事件和 thinking 相关的用例。
 - [x] 1.9 运行 `pytest tests/test_agent_events.py tests/test_web_turns.py tests/test_tui.py tests/test_lc_model.py tests/test_agent_loop.py tests/test_lc_graph.py`，并运行本父任务中的 CLI `--mock` 命令。
 
-### [~] 2.0 让同一批工具先并发读类，再按原顺序串行写类
+### [x] 2.0 让同一批工具先并发读类，再按原顺序串行写类
 
 #### 2.0 Proof Artifact(s)
 
