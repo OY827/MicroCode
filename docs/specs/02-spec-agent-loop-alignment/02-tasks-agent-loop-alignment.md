@@ -29,6 +29,7 @@
 | File | Why It Is Relevant |
 | --- | --- |
 | `microcode/agent/graph.py` | 默认图路径。本次要在这里发出统一事件、按读/写分组执行、接入 plan-only 拦截和取消。 |
+| `microcode/agent/cancel.py` | 本轮取消信号。生成、工具和等待都会轮询它。 |
 | `microcode/agent/loop.py` | 旧 loop 引擎。本次保持现状，只做回归确认。 |
 | `microcode/types.py` | `AgentStep`、`ModelAdapter` 需要带上结束原因，并允许 thinking 增量回调。 |
 | `microcode/model/langchain.py` | 默认模型适配器。流式时要转发 thinking，并在响应收齐后才交出完整工具调用。 |
@@ -147,7 +148,7 @@
 - [x] 3.9 新建 `tests/test_plan_only.py`，并补充会话、REPL、TUI、网页相关用例。
 - [x] 3.10 运行 `pytest tests/test_plan_only.py tests/test_permissions.py tests/test_session.py tests/test_repl.py tests/test_tui.py tests/test_web_commands.py tests/test_web_turns.py`，并运行本父任务中的 CLI `/plan` 命令。网页改动后运行 `npm run build`。
 
-### [ ] 4.0 让三端都能在生成、执行和等待中取消，并保留现有超时
+### [~] 4.0 让三端都能在生成、执行和等待中取消，并保留现有超时
 
 #### 4.0 Proof Artifact(s)
 
@@ -162,15 +163,15 @@
 
 #### 4.0 Tasks
 
-- [ ] 4.1 为默认图路径增加本轮取消信号。CLI、TUI、网页都能在模型生成中、工具执行中、审批或提问等待中发出取消。
-- [ ] 4.2 取消后本轮以“用户取消”终止。已完成的工具结果保留，未完成的调用记为取消。
-- [ ] 4.3 同步工具若不能立刻停下，本轮仍尽快以取消结束；晚到结果不得再改写已经结束的本轮。
-- [ ] 4.4 修改网页取消接口：当前轮只要还在进行，就可以取消，不再要求必须正处于等待决定。
-- [ ] 4.5 保持现有工具超时、内部超时和审批等待不计时的规则。超时失败与用户取消必须能区分。
-- [ ] 4.6 保持 CLI / TUI 的 Ctrl+C 仍能结束当前轮，并使用与取消相同的终止原因。
-- [ ] 4.7 新建 `tests/test_turn_cancel.py`，并补充网页取消用例。
-- [ ] 4.8 运行 `pytest tests/test_turn_cancel.py tests/test_tool_timeout.py tests/test_tools.py tests/test_tool_errors.py tests/test_lc_graph.py tests/test_web_turns.py tests/test_web_decisions.py`。
-- [ ] 4.9 运行全量 `pytest`，并确认 `pyproject.toml` 的依赖与本次开始前一致。网页改动后运行 `npm run build`。
+- [x] 4.1 为默认图路径增加本轮取消信号。CLI、TUI、网页都能在模型生成中、工具执行中、审批或提问等待中发出取消。
+- [x] 4.2 取消后本轮以“用户取消”终止。已完成的工具结果保留，未完成的调用记为取消。
+- [x] 4.3 同步工具若不能立刻停下，本轮仍尽快以取消结束；晚到结果不得再改写已经结束的本轮。
+- [x] 4.4 修改网页取消接口：当前轮只要还在进行，就可以取消，不再要求必须正处于等待决定。
+- [x] 4.5 保持现有工具超时、内部超时和审批等待不计时的规则。超时失败与用户取消必须能区分。
+- [x] 4.6 保持 CLI / TUI 的 Ctrl+C 仍能结束当前轮，并使用与取消相同的终止原因。
+- [x] 4.7 新建 `tests/test_turn_cancel.py`，并补充网页取消用例。
+- [x] 4.8 运行 `pytest tests/test_turn_cancel.py tests/test_tool_timeout.py tests/test_tools.py tests/test_tool_errors.py tests/test_lc_graph.py tests/test_web_turns.py tests/test_web_decisions.py`。
+- [x] 4.9 运行全量 `pytest`，并确认 `pyproject.toml` 的依赖与本次开始前一致。网页改动后运行 `npm run build`。
 
 ## Requirement Traceability
 

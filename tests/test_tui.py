@@ -140,6 +140,24 @@ def test_handle_event_ctrl_c_exits() -> None:
     )
 
 
+def test_handle_event_ctrl_c_cancels_busy_turn() -> None:
+    state = ScreenState()
+    cancelled: list[str] = []
+    state.is_busy = True
+    state.cancel_turn = lambda: cancelled.append("cancel")
+    assert (
+        handle_event(
+            state,
+            KeyEvent(name="c", ctrl=True, meta=False),
+            lambda _text: False,
+            width=80,
+            height=10,
+        )
+        is False
+    )
+    assert cancelled == ["cancel"]
+
+
 def test_should_use_tui_skips_once_and_pipes(monkeypatch) -> None:
     assert should_use_tui(once=True) is False
     assert should_use_tui(once=False, force=False) is False

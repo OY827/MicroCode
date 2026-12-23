@@ -78,6 +78,7 @@ class ToolContext:
     permission_mode: str = "ask"
     tape: TurnTape | None = None
     timeout_scope: Any = None
+    cancel: Any = None
 
     def approve(self, summary: str, *, kind: Kind | None = None, key: str | None = None) -> bool:
         """Return True when the user allows a write or command. None means auto-approve."""
@@ -95,8 +96,12 @@ class ToolContext:
             return True
         started = time.perf_counter()
         with self._timeout_wait():
+            if self.cancel is not None:
+                self.cancel.raise_if_cancelled()
             decision = self.on_approve(summary)
         self._record_wait("approval", started)
+        if self.cancel is not None:
+            self.cancel.raise_if_cancelled()
         allowed, remember = parse_decision(decision)
         if allowed and remember and self.permissions is not None and kind and key:
             if self.permissions.allow(kind, key):
@@ -129,6 +134,8 @@ class ToolContext:
             return proposed
         started = time.perf_counter()
         with self._timeout_wait():
+            if self.cancel is not None:
+                self.cancel.raise_if_cancelled()
             if self.on_revise_write is not None:
                 decision = self.on_revise_write(path, proposed, preview)
             elif self.on_approve is None:
@@ -136,6 +143,8 @@ class ToolContext:
             else:
                 decision = self.on_approve(f"Write {path}?\n{preview}")
         self._record_wait("approval", started)
+        if self.cancel is not None:
+            self.cancel.raise_if_cancelled()
         content, remember = interpret_write_decision(decision, proposed)
         if content is not None and remember and self.permissions is not None and kind and key:
             if self.permissions.allow(kind, key):
@@ -156,8 +165,12 @@ class ToolContext:
             return None
         started = time.perf_counter()
         with self._timeout_wait():
+            if self.cancel is not None:
+                self.cancel.raise_if_cancelled()
             answer = self.on_ask_user(question)
         self._record_wait("ask", started)
+        if self.cancel is not None:
+            self.cancel.raise_if_cancelled()
         return answer
 
     @contextmanager
@@ -363,8 +376,15 @@ def _ensure_timeout_scope(context: Any) -> TimeoutScope | None:
     return scope
 
 
-def _run_with_timeout(name: str, seconds: float, clock: TimeoutClock, body: Callable[[], str]) -> str:
+def _run_with_timeout(
+    name: str,
+    seconds: float,
+    clock: TimeoutClock,
+    body: Callable[[], str],
+    cancel: Any = None,
+) -> str:
     from langchain_core.tools import ToolException
+    from microcode.agent.cancel import TurnCancelled
 
     box: dict[str, Any] = {}
 
@@ -377,6 +397,8 @@ def _run_with_timeout(name: str, seconds: float, clock: TimeoutClock, body: Call
     thread = threading.Thread(target=worker, daemon=True)
     thread.start()
     while thread.is_alive():
+        if cancel is not None and cancel.is_cancelled():
+            raise TurnCancelled()
         if clock.expired():
             raise ToolException(timeout_message(name, seconds))
         thread.join(0.02)
@@ -408,6 +430,10 @@ def call_tool(
         except (KeyboardInterrupt, SystemExit):
             raise
         except Exception as error:
+            from microcode.agent.cancel import TurnCancelled
+
+            if isinstance(error, TurnCancelled):
+                raise
             raise ToolException(f"{name} error: {error}") from error
         if not result.ok:
             raise ToolException(result.output)
@@ -416,10 +442,13 @@ def call_tool(
     timeout = execution_timeout_seconds(name)
     scope = _ensure_timeout_scope(context)
     clock = scope.push(timeout) if scope is not None else None
+    cancel = getattr(context, "cancel", None)
     try:
         if clock is None:
-            return body()
-        return _run_with_timeout(name, timeout, clock, body)
+            from microcode.agent.cancel import run_cancellable
+
+            return run_cancellable(cancel, body)
+        return _run_with_timeout(name, timeout, clock, body, cancel=cancel)
     finally:
         if scope is not None and clock is not None:
             scope.pop(clock)

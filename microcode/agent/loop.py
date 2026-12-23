@@ -49,6 +49,7 @@ def run_agent_turn(
     thread_id: str | None = None,
     on_event: Callable[..., None] | None = None,
     plan_only: bool = False,
+    cancel=None,
 ) -> list[ChatMessage]:
     """One user task: model <-> tools until the model answers or hits max_steps.
 
@@ -85,6 +86,7 @@ def run_agent_turn(
             thread_id=thread_id,
             on_event=on_event,
             plan_only=plan_only,
+            cancel=cancel,
         )
 
     current_messages = list(messages)
@@ -256,6 +258,37 @@ def _interrupt_turn(
         tape.record_stop("interrupted")
     if streamed and on_text_delta:
         on_text_delta("\n")
+    if on_assistant_message:
+        on_assistant_message(INTERRUPTED_MESSAGE)
+    messages.append({"role": "assistant", "content": INTERRUPTED_MESSAGE})
+    return messages
+
+
+def _interrupt_calls(
+    calls: list[ToolCall],
+    *,
+    on_assistant_message: Callable[[str], None] | None,
+    on_tool_result: Callable[[str, str, bool], None] | None = None,
+    tape: TurnTape | None = None,
+) -> list[ChatMessage]:
+    """Record unfinished calls as cancelled, then close the turn."""
+
+    messages: list[ChatMessage] = []
+    for call in calls:
+        messages.append(tool_call_transcript(call))
+        messages.append(
+            {
+                "role": "tool_result",
+                "toolUseId": call["id"],
+                "toolName": call["toolName"],
+                "content": INTERRUPTED_MESSAGE,
+                "isError": True,
+            }
+        )
+        if on_tool_result:
+            on_tool_result(call["toolName"], INTERRUPTED_MESSAGE, True)
+    if tape is not None:
+        tape.record_stop("interrupted", tool=calls[0]["toolName"] if calls else "")
     if on_assistant_message:
         on_assistant_message(INTERRUPTED_MESSAGE)
     messages.append({"role": "assistant", "content": INTERRUPTED_MESSAGE})

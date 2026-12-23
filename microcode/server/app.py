@@ -344,7 +344,7 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
         if not turn.cancel():
             return JSONResponse(
                 status_code=409,
-                content={"error": f"Turn {turn_id} is not waiting for a decision"},
+                content={"error": f"Turn {turn_id} is not running"},
             )
         return {"status": "cancelled", "turn_id": turn_id}
 

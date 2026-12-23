@@ -56,6 +56,7 @@ class Turn:
     # so that summary stays visible after the message list is refreshed.
     keep_events: bool = False
     stop_reason: str = ""
+    cancel_token: object = None
 
     def emit(self, name: str, payload: dict) -> None:
         with self.lock:
@@ -64,12 +65,19 @@ class Turn:
     def wait_for_decision(self, name: str, payload: dict) -> object:
         """Block this turn until POST /decision or POST /cancel wakes it."""
 
+        from microcode.agent.cancel import TurnCancelled, wait_for_flag
+
         with self.lock:
             self.decision = "no"
             self.pending = {"name": name, **payload}
             self.decision_event.clear()
         self.emit(name, payload)
-        self.decision_event.wait()
+        try:
+            wait_for_flag(self.decision_event, self.cancel_token)
+        except TurnCancelled:
+            with self.lock:
+                self.pending = None
+            raise
         return self.decision
 
     def deliver(self, decision: object) -> bool:
@@ -84,10 +92,14 @@ class Turn:
             return True
 
     def cancel(self) -> bool:
-        """Resolve a pending prompt as a rejection. False means not waiting."""
+        """Cancel this turn while it is still running. False means it already ended."""
 
-        if not self.deliver({"decision": "cancel"}):
+        if self.finished.is_set():
             return False
+        token = self.cancel_token
+        if token is not None:
+            token.cancel()
+        self.deliver({"decision": "cancel"})
         self.emit("cancelled", {"turn_id": self.id})
         return True
 
@@ -117,7 +129,10 @@ def sweep_finished_turns(turns: dict, ttl: float = FINISHED_TURN_TTL) -> None:
 def start_turn(app, session: Session, text: str) -> Turn | None:
     """Start a turn, or return None when this session already has one running."""
 
+    from microcode.agent.cancel import TurnCancel
+
     turn = Turn(id=uuid.uuid4().hex, session_id=session.id)
+    turn.cancel_token = TurnCancel()
     with app.state.turn_lock:
         sweep_finished_turns(app.state.turns)
         if session.id in app.state.active_turns:
@@ -160,6 +175,12 @@ def _run_turn(app, session: Session, text: str, turn: Turn) -> None:
             message_count = _run_model_turn(app, session, text, turn, tools)
     except Exception as error:  # noqa: BLE001
         turn.emit("error", {"error": type(error).__name__})
+    except BaseException as error:
+        from microcode.agent.cancel import TurnCancelled
+
+        if not isinstance(error, TurnCancelled):
+            raise
+        turn.stop_reason = "cancelled"
     finally:
         with app.state.turn_lock:
             if app.state.active_turns.get(session.id) == turn.id:
@@ -224,6 +245,7 @@ def _run_model_turn(app, session: Session, text: str, turn: Turn, tools) -> int:
         store=SessionStore(app.state.cwd),
         system_prompt=SYSTEM_PROMPT,
         turn_id=turn.id,
+        cancel=turn.cancel_token,
         memory=app.state.memory,
         permissions=app.state.permissions,
         todos=app.state.todos,

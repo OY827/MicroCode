@@ -8,8 +8,9 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES, add_messages
 from langgraph.types import Send
 
+from microcode.agent.cancel import TurnCancel, TurnCancelled, run_cancellable
 from microcode.agent.events import emit_event, thinking_text
-from microcode.agent.loop import INTERRUPTED_MESSAGE, _interrupt_turn
+from microcode.agent.loop import INTERRUPTED_MESSAGE, _interrupt_calls, _interrupt_turn
 from microcode.agent.compact import CompactReport, compact_limit, compact_messages
 from microcode.model.factory import model_label
 from microcode.model.messages import (
@@ -70,6 +71,7 @@ def run_graph_turn(
     timeout_scope: Any = None,
     on_event: Callable[[AgentEvent], None] | None = None,
     plan_only: bool = False,
+    cancel: TurnCancel | None = None,
 ) -> list[ChatMessage]:
     """One user turn on a LangGraph. Nodes return only new messages.
 
@@ -102,6 +104,7 @@ def run_graph_turn(
         timeout_scope=timeout_scope,
         on_event=on_event,
         plan_only=plan_only,
+        cancel=cancel,
     )
     user_text = _last_user_text(messages)
     if user_text:
@@ -248,6 +251,7 @@ def compile_turn_graph(
     checkpointer: Any = None,
     on_event: Callable[[AgentEvent], None] | None = None,
     plan_only: bool = False,
+    cancel: TurnCancel | None = None,
 ):
     """Compile the model/tool graph. Sub-agents invoke their own copy."""
 
@@ -283,6 +287,7 @@ def compile_turn_graph(
             on_tool_result=on_tool_result,
             tape=tape,
             timeout_scope=timeout_scope,
+            cancel=cancel,
         )
 
     def model_node(state: TurnState) -> dict[str, Any]:
@@ -303,6 +308,16 @@ def compile_turn_graph(
                 "route": "end",
             }
 
+        if cancel is not None and cancel.is_cancelled():
+            updated = _interrupt_turn(
+                current,
+                on_assistant_message=on_assistant_message,
+                on_text_delta=on_text_delta,
+                streamed=False,
+                tape=tape,
+            )
+            emit_stop("cancelled")
+            return _message_update(updated[len(current) :], step=step + 1, route="end")
         compacted, report = compact_messages(current, max_chars=max_chars, cwd=cwd)
         if report.compacted and on_compact:
             on_compact(report)
@@ -331,11 +346,14 @@ def compile_turn_graph(
         try:
             wants_text = on_text_delta is not None or on_event is not None
             wants_thinking = on_event is not None
-            next_step = _invoke_model(
-                model,
-                compacted,
-                on_text_delta=emit_delta if wants_text else None,
-                on_thinking_delta=emit_thinking_delta if wants_thinking else None,
+            next_step = run_cancellable(
+                cancel,
+                lambda: _invoke_model(
+                    model,
+                    compacted,
+                    on_text_delta=emit_delta if wants_text else None,
+                    on_thinking_delta=emit_thinking_delta if wants_thinking else None,
+                ),
             )
             if tape is not None:
                 tape.record_model(
@@ -351,7 +369,7 @@ def compile_turn_graph(
                     messages=compacted,
                     step=next_step,
                 )
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, TurnCancelled):
             start = len(compacted)
             updated = _interrupt_turn(
                 compacted,
@@ -393,6 +411,15 @@ def compile_turn_graph(
             return _message_update(delta, full=full, step=step + 1, route="end")
 
         calls = calls_carrying_thinking(next_step.calls, next_step.thinking)
+        if cancel is not None and cancel.is_cancelled():
+            updated = _interrupt_calls(
+                calls,
+                on_assistant_message=on_assistant_message,
+                on_tool_result=on_tool_result,
+                tape=tape,
+            )
+            emit_stop("cancelled")
+            return _message_update(updated, step=step + 1, route="end", pending=[])
         batch = list(calls) if _should_split_batch(calls) else []
         if replaced:
             return {
@@ -426,6 +453,15 @@ def compile_turn_graph(
         call = pending[0]
         rest = pending[1:]
         started = time.perf_counter()
+        if cancel is not None and cancel.is_cancelled():
+            updated = _interrupt_calls(
+                [call, *rest],
+                on_assistant_message=on_assistant_message,
+                on_tool_result=on_tool_result,
+                tape=tape,
+            )
+            emit_stop("cancelled")
+            return _message_update(updated, step=state["step"], route="end", pending=[])
         emit({"type": "tool_start", "name": call["toolName"], "input": call["input"]})
         if on_tool_start:
             on_tool_start(call["toolName"], call["input"])
@@ -466,14 +502,14 @@ def compile_turn_graph(
             )
             return _after_serial_call(state, call, result, rest)
         try:
-            produced = _invoke_tool_node(tools.node(), [call], context(), parallel=False)
-        except KeyboardInterrupt:
-            updated = _interrupt_turn(
-                [],
+            produced = run_cancellable(
+                cancel,
+                lambda: _invoke_tool_node(tools.node(), [call], context(), parallel=False),
+            )
+        except (KeyboardInterrupt, TurnCancelled):
+            updated = _interrupt_calls(
+                [call, *rest],
                 on_assistant_message=on_assistant_message,
-                on_text_delta=on_text_delta,
-                streamed=False,
-                pending=call,
                 on_tool_result=on_tool_result,
                 tape=tape,
             )
@@ -562,6 +598,19 @@ def compile_turn_graph(
         emit({"type": "tool_start", "name": call["toolName"], "input": call["input"]})
         if on_tool_start:
             on_tool_start(call["toolName"], call["input"])
+        if cancel is not None and cancel.is_cancelled():
+            return {
+                "outputs": [
+                    {
+                        "index": state["index"],
+                        "call": call,
+                        "output": INTERRUPTED_MESSAGE,
+                        "ok": False,
+                        "interrupted": True,
+                        "duration_ms": elapsed_ms(started),
+                    }
+                ]
+            }
         if plan_only and not _is_read_call(call):
             result = _blocked_plan_result(call)
             return {
@@ -577,8 +626,11 @@ def compile_turn_graph(
                 ]
             }
         try:
-            produced = _invoke_tool_node(tools.node(), [call], context(), parallel=False)
-        except KeyboardInterrupt:
+            produced = run_cancellable(
+                cancel,
+                lambda: _invoke_tool_node(tools.node(), [call], context(), parallel=False),
+            )
+        except (KeyboardInterrupt, TurnCancelled):
             return {
                 "outputs": [
                     {

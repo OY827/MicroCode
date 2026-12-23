@@ -72,6 +72,7 @@ body { margin: 0; font-family: system-ui, sans-serif; background: #1e1e1e; color
 .composer input { flex: 1; background: #2d2d2d; border: 1px solid #444; color: #d4d4d4; padding: 8px; }
 .composer button { background: #0e639c; border: none; color: white; padding: 8px 16px; cursor: pointer; }
 .composer button:disabled { background: #333; cursor: not-allowed; }
+.composer button.danger { background: #a1260d; }
 .decision-panel { padding: 16px; border-top: 1px solid #333; background: #252526; }
 .panel-title { font-weight: 600; margin-bottom: 8px; }
 .decision-panel pre { background: #1e1e1e; padding: 8px; overflow-x: auto; max-height: 160px; }

@@ -369,7 +369,11 @@ def _start_worker(
     threading.Thread(target=run, daemon=True).start()
 
 
-def _bind_prompts(state: ScreenState, rerender: Callable[[], None]) -> tuple[Callable, Callable, Callable]:
+def _bind_prompts(
+    state: ScreenState,
+    rerender: Callable[[], None],
+    cancel=None,
+) -> tuple[Callable, Callable, Callable]:
     approval_event = threading.Event()
     approval_box: dict[str, str] = {}
     ask_event = threading.Event()
@@ -380,7 +384,9 @@ def _bind_prompts(state: ScreenState, rerender: Callable[[], None]) -> tuple[Cal
         approval_box.clear()
         approval_event.clear()
         rerender()
-        approval_event.wait()
+        from microcode.agent.cancel import wait_for_flag
+
+        wait_for_flag(approval_event, cancel)
         state.pending = None
         rerender()
         decision = approval_box.get("decision", "no")
@@ -393,7 +399,9 @@ def _bind_prompts(state: ScreenState, rerender: Callable[[], None]) -> tuple[Cal
         ask_box.clear()
         ask_event.clear()
         rerender()
-        ask_event.wait()
+        from microcode.agent.cancel import wait_for_flag
+
+        wait_for_flag(ask_event, cancel)
         state.pending = None
         rerender()
         return ask_box.get("answer", "")
@@ -417,7 +425,9 @@ def _bind_prompts(state: ScreenState, rerender: Callable[[], None]) -> tuple[Cal
         approval_box.clear()
         approval_event.clear()
         rerender()
-        approval_event.wait()
+        from microcode.agent.cancel import wait_for_flag
+
+        wait_for_flag(approval_event, cancel)
         state.pending = None
         rerender()
         decision = approval_box.get("decision", "no")
@@ -539,7 +549,11 @@ def _run_shortcut(ctx: TuiContext, state: ScreenState, shortcut, rerender: Calla
 
 
 def _run_turn(ctx: TuiContext, state: ScreenState, text: str, rerender: Callable[[], None]) -> None:
-    on_approve, on_ask, on_revise = _bind_prompts(state, rerender)
+    from microcode.agent.cancel import TurnCancel
+
+    token = TurnCancel()
+    state.cancel_turn = token.cancel
+    on_approve, on_ask, on_revise = _bind_prompts(state, rerender, token)
     callbacks = _tool_callbacks(state, rerender)
     ctx.messages = run_user_turn(
         model=ctx.model,
@@ -558,8 +572,10 @@ def _run_turn(ctx: TuiContext, state: ScreenState, text: str, rerender: Callable
         on_approve=on_approve,
         on_revise_write=on_revise,
         on_ask_user=on_ask,
+        cancel=token,
         **callbacks,
     )
+    state.cancel_turn = None
 
 
 def run_tui(

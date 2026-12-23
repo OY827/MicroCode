@@ -229,10 +229,10 @@ def test_interrupt_during_tool_records_error_result() -> None:
     assert events == [
         ("start", "echo"),
         ("result", INTERRUPTED_MESSAGE),
+        ("result", INTERRUPTED_MESSAGE),
         ("assistant", INTERRUPTED_MESSAGE),
     ]
-    result = next(message for message in messages if message["role"] == "tool_result")
-    assert result["isError"] is True
-    assert result["content"] == INTERRUPTED_MESSAGE
+    results = [message for message in messages if message["role"] == "tool_result"]
+    assert len(results) == 2
+    assert all(item["isError"] is True and item["content"] == INTERRUPTED_MESSAGE for item in results)
     assert messages[-1]["content"] == INTERRUPTED_MESSAGE
-    assert sum(1 for message in messages if message["role"] == "tool_result") == 1

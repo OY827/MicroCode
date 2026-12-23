@@ -802,6 +802,7 @@ export default function App() {
                   <button onClick={() => decide({ decision: 'always' })}>Always</button>
                   <button onClick={() => setEditing(pending.proposed ?? '')}>Edit</button>
                   <button className="danger" onClick={() => decide({ decision: 'no' })}>No</button>
+                  <button className="danger" onClick={cancel}>Cancel</button>
                 </>
               ) : (
                 <>
@@ -881,6 +882,11 @@ export default function App() {
               <button onClick={send} disabled={!sessionId || running || !input.trim()}>
                 Send
               </button>
+              {running && (
+                <button type="button" className="danger" onClick={cancel} disabled={!sessionId || !turnId}>
+                  Cancel
+                </button>
+              )}
             </div>
           </div>
         )}

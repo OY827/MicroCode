@@ -256,6 +256,34 @@ def test_cancel_rejects_pending_write_and_unlocks_session(tmp_path, monkeypatch:
     assert followup_events[-1]["event"] == "done"
 
 
+def test_cancel_while_turn_running_is_accepted(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+
+    class SlowModel:
+        def next(self, messages, on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+            time.sleep(0.4)
+            return AgentStep(type="assistant", content="too late")
+
+    monkeypatch.setattr(turns, "_model_for", lambda *_args, **_kwargs: SlowModel())
+    app = create_app(str(tmp_path), mock=True)
+    client = TestClient(app)
+    session_id = _open_session(client)
+    started = client.post(
+        f"/api/sessions/{session_id}/turns",
+        json={"text": "think slowly"},
+    )
+    assert started.status_code == 202
+    turn_id = started.json()["turn_id"]
+    time.sleep(0.05)
+    cancelled = client.post(f"/api/sessions/{session_id}/turns/{turn_id}/cancel")
+    assert cancelled.status_code == 200
+    events = _finish_turn(client, session_id, turn_id)
+    names = [item["event"] for item in events]
+    assert "cancelled" in names
+    assert events[-1]["event"] == "done"
+    assert events[-1]["data"].get("stop_reason") == "cancelled"
+
+
 def test_cancel_without_pending_returns_409(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
     app = create_app(str(tmp_path), mock=True)
@@ -301,7 +329,9 @@ def test_cancel_ask_feeds_cancel_marker(tmp_path, monkeypatch: pytest.MonkeyPatc
         for message in stored["messages"]
         if message.get("role") == "tool_result" and message.get("toolName") == "ask_user"
     ]
-    assert answers[-1] == "(user cancelled)"
+    assert answers
+    assert answers[-1] in {"(user cancelled)", "Interrupted by user."}
+    assert stored["messages"][-1]["content"] == "Interrupted by user."
 
 
 def test_approve_escaping_path_returns_400_and_writes_nothing(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:

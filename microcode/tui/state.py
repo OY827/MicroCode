@@ -60,6 +60,7 @@ class ScreenState:
     should_exit: bool = False
     resolve_approval: Callable[[str], None] | None = None
     resolve_ask: Callable[[str], None] | None = None
+    cancel_turn: Callable[[], None] | None = None
 
     def push(
         self,

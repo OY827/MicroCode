@@ -481,6 +481,7 @@ def run_user_turn(
     usage: UsageLedger | None = None,
     max_steps: int = 20,
     turn_id: str = "",
+    cancel=None,
 ) -> list[ChatMessage]:
     """Append one user message and run the agent loop on the shared history."""
 
@@ -519,6 +520,7 @@ def run_user_turn(
         usage=usage,
         permission_mode=session.permission_mode if session is not None else "ask",
         plan_only=bool(session.plan_only) if session is not None else False,
+        cancel=cancel,
         tape=tape,
         thread_id=session.id if session is not None else None,
         max_steps=max_steps,
