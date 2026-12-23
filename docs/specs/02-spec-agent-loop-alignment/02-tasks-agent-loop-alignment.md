@@ -120,7 +120,7 @@
 - [x] 2.6 新建 `tests/test_tool_batch.py`，覆盖读类并发、混合批次、写类名单、单工具批次和回填顺序。
 - [x] 2.7 运行 `pytest tests/test_tool_batch.py tests/test_lc_graph.py`。
 
-### [~] 3.0 增加独立的 plan-only 开关、写类拦截和计划审批
+### [x] 3.0 增加独立的 plan-only 开关、写类拦截和计划审批
 
 #### 3.0 Proof Artifact(s)
 
