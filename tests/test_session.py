@@ -104,3 +104,31 @@ def test_user_turn_persists_messages(tmp_path: Path) -> None:
     assert loaded.messages[1]["content"] == "hello"
     assert loaded.messages[-1]["content"] == "done"
     assert "id:" in summarize_session(loaded)
+
+
+def test_plan_only_roundtrip_and_missing_keys_default_off(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    session = store.create(str(tmp_path), [{"role": "system", "content": "sys"}])
+    assert session.plan_only is False
+    session.plan_only = True
+    session.plan_decision = "approved"
+    session.plan = {"summary": "edit notes", "items": [{"action": "write_file", "target": "notes.txt", "why": "sync"}]}
+    store.save(session)
+
+    loaded = store.load(session.id)
+    assert loaded.plan_only is True
+    assert loaded.plan_decision == "approved"
+    assert loaded.plan["items"][0]["target"] == "notes.txt"
+
+    import json
+
+    path = tmp_path / ".microcode" / "sessions" / f"{session.id}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.pop("plan_only", None)
+    data.pop("plan_decision", None)
+    data.pop("plan", None)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    restored = store.load(session.id)
+    assert restored.plan_only is False
+    assert restored.plan_decision == ""
+    assert restored.plan == {}

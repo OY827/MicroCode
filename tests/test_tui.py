@@ -248,6 +248,29 @@ def test_tui_events_show_thinking_text_and_tools(tmp_path) -> None:
     assert any(entry.kind == "assistant" and "done" in entry.body for entry in state.transcript)
 
 
+def test_submit_line_plan_toggles_session(tmp_path) -> None:
+    from microcode.session.store import SessionStore
+
+    store = SessionStore(tmp_path)
+    session = store.create(str(tmp_path), [{"role": "system", "content": "sys"}])
+    store.save(session)
+    ctx = TuiContext(
+        model=MockModelAdapter(),
+        tools=ToolRegistry([]),
+        messages=session.messages,
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+    )
+    state = ScreenState()
+    assert submit_line(ctx, state, "/plan on", lambda: None) is False
+    assert any("plan-only: on" in entry.body for entry in state.transcript)
+    assert store.load(session.id).plan_only is True
+    assert submit_line(ctx, state, "/plan", lambda: None) is False
+    assert submit_line(ctx, state, "/plan off", lambda: None) is False
+    assert store.load(session.id).plan_only is False
+
+
 def test_submit_line_exit() -> None:
     ctx = _ctx()
     state = ScreenState()

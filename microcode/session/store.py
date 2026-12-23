@@ -36,6 +36,9 @@ class Session:
     model_name: str = ""
     usage: dict = field(default_factory=dict)
     permission_mode: str = "ask"
+    plan_only: bool = False
+    plan_decision: str = ""
+    plan: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -50,6 +53,9 @@ class Session:
             "model_name": self.model_name,
             "usage": dict(self.usage),
             "permission_mode": self.permission_mode,
+            "plan_only": self.plan_only,
+            "plan_decision": self.plan_decision,
+            "plan": dict(self.plan),
         }
 
     @classmethod
@@ -72,6 +78,9 @@ class Session:
             model_name=str(data.get("model_name") or ""),
             usage=dict(raw_usage) if isinstance(raw_usage, dict) else {},
             permission_mode=normalize_permission_mode(data.get("permission_mode")),
+            plan_only=bool(data.get("plan_only")),
+            plan_decision=str(data.get("plan_decision") or ""),
+            plan=dict(data.get("plan") or {}) if isinstance(data.get("plan"), dict) else {},
         )
 
 

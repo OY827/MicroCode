@@ -69,6 +69,7 @@ def run_graph_turn(
     thread_id: str | None = None,
     timeout_scope: Any = None,
     on_event: Callable[[AgentEvent], None] | None = None,
+    plan_only: bool = False,
 ) -> list[ChatMessage]:
     """One user turn on a LangGraph. Nodes return only new messages.
 
@@ -100,6 +101,7 @@ def run_graph_turn(
         tape=tape,
         timeout_scope=timeout_scope,
         on_event=on_event,
+        plan_only=plan_only,
     )
     user_text = _last_user_text(messages)
     if user_text:
@@ -245,6 +247,7 @@ def compile_turn_graph(
     timeout_scope: Any = None,
     checkpointer: Any = None,
     on_event: Callable[[AgentEvent], None] | None = None,
+    plan_only: bool = False,
 ):
     """Compile the model/tool graph. Sub-agents invoke their own copy."""
 
@@ -426,6 +429,24 @@ def compile_turn_graph(
         emit({"type": "tool_start", "name": call["toolName"], "input": call["input"]})
         if on_tool_start:
             on_tool_start(call["toolName"], call["input"])
+        if plan_only and not _is_read_call(call):
+            result = _blocked_plan_result(call)
+            _record_tool(
+                call,
+                result,
+                tape=tape,
+                on_tool_result=on_tool_result,
+                duration_ms=elapsed_ms(started),
+            )
+            emit(
+                {
+                    "type": "tool_result",
+                    "name": call["toolName"],
+                    "output": result.output,
+                    "is_error": True,
+                }
+            )
+            return _after_serial_call(state, call, result, rest)
         if tools.find(call["toolName"]) is None:
             result = ToolResult(ok=False, output=f"Unknown tool: {call['toolName']}")
             _record_tool(
@@ -541,6 +562,20 @@ def compile_turn_graph(
         emit({"type": "tool_start", "name": call["toolName"], "input": call["input"]})
         if on_tool_start:
             on_tool_start(call["toolName"], call["input"])
+        if plan_only and not _is_read_call(call):
+            result = _blocked_plan_result(call)
+            return {
+                "outputs": [
+                    {
+                        "index": state["index"],
+                        "call": call,
+                        "output": result.output,
+                        "ok": False,
+                        "interrupted": False,
+                        "duration_ms": elapsed_ms(started),
+                    }
+                ]
+            }
         try:
             produced = _invoke_tool_node(tools.node(), [call], context(), parallel=False)
         except KeyboardInterrupt:
@@ -711,6 +746,12 @@ def _invoke_tool_node(node: Any, calls: list[ToolCall], context: Any, *, paralle
 
     result = _invoke_quietly(node, {"messages": [message]}, config)
     return list(result["messages"])
+
+
+def _blocked_plan_result(call: ToolCall) -> ToolResult:
+    from microcode.session.plan import blocked_plan_output
+
+    return ToolResult(ok=False, output=blocked_plan_output(call))
 
 
 def _is_read_call(call: ToolCall) -> bool:

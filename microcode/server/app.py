@@ -206,6 +206,35 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
             payload["active_turn"] = turn.public()
         return payload
 
+    @app.post("/api/sessions/{session_id}/plan", response_model=None)
+    def post_plan(session_id: str, payload: dict) -> dict | JSONResponse:
+        from microcode.session.plan import apply_plan_action
+
+        action = payload.get("action") if isinstance(payload, dict) else None
+        if action not in {"show", "on", "off", "approve", "reject"}:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "action must be show, on, off, approve, or reject"},
+            )
+        store = SessionStore(root)
+        session = open_session(store, session_id)
+        if session is None:
+            return JSONResponse(
+                status_code=404,
+                content={"error": f"Session not found: {session_id}"},
+            )
+        with app.state.turn_lock:
+            if session_id in app.state.active_turns:
+                return JSONResponse(
+                    status_code=409,
+                    content={"error": f"Turn already running for {session_id}"},
+                )
+        message = apply_plan_action(session, action)
+        store.save(session)
+        body = public_session(session, include_messages=False)
+        body["message"] = message
+        return body
+
     @app.delete("/api/sessions/{session_id}", response_model=None)
     def delete_session(session_id: str) -> dict | JSONResponse:
         store = SessionStore(root)

@@ -35,6 +35,7 @@ SLASH_COMMANDS: tuple[SlashCommand, ...] = (
     SlashCommand("/rewind-preview", "Show what a rewind would restore", "/rewind-preview "),
     SlashCommand("/rewind", "Restore files from a checkpoint", "/rewind "),
     SlashCommand("/mode", "Show or set permission mode", "/mode "),
+    SlashCommand("/plan", "Show or set plan-only", "/plan "),
     SlashCommand("/collapse", "Collapse expanded tool output", "/collapse"),
     SlashCommand("/ls", "List one folder (no model)", "/ls "),
     SlashCommand("/tree", "Show a directory tree (no model)", "/tree "),

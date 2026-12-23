@@ -16,6 +16,9 @@ def public_session(session: Session, *, include_messages: bool) -> dict:
         "updated_at": session.updated_at,
         "message_count": len(messages),
         "roles": [str(message.get("role", "")) for message in messages],
+        "plan_only": bool(session.plan_only),
+        "plan_decision": str(session.plan_decision or ""),
+        "plan": dict(session.plan) if isinstance(session.plan, dict) else {},
     }
     if include_messages:
         body["messages"] = messages

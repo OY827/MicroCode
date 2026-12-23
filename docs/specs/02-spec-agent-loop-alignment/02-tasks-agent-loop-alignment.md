@@ -37,6 +37,7 @@
 | `microcode/tools/registry.py` | 执行工具、审批等待和现有超时。plan-only 拦截和取消检查要接到这条执行路径。 |
 | `microcode/tools/task.py` | 现有 `READ_ONLY_TOOLS` 名单。本次继续用它判断读类。 |
 | `microcode/session/store.py` | 会话要保存 plan-only 开关，并在恢复会话后保持该状态。 |
+| `microcode/session/plan.py` | plan-only 命令解析、写类拦截文案和计划清单整理。 |
 | `microcode/app/repl.py` | CLI / REPL 斜杠命令。新增 `/plan`、`/plan on`、`/plan off`，并消费循环事件。 |
 | `microcode/app/main.py` | CLI 入口。默认引擎回合要把事件接到现有输出。 |
 | `microcode/tui/app.py` | TUI 要显示 thinking、工具过程和取消结果。 |
@@ -119,7 +120,7 @@
 - [x] 2.6 新建 `tests/test_tool_batch.py`，覆盖读类并发、混合批次、写类名单、单工具批次和回填顺序。
 - [x] 2.7 运行 `pytest tests/test_tool_batch.py tests/test_lc_graph.py`。
 
-### [ ] 3.0 增加独立的 plan-only 开关、写类拦截和计划审批
+### [~] 3.0 增加独立的 plan-only 开关、写类拦截和计划审批
 
 #### 3.0 Proof Artifact(s)
 
@@ -135,16 +136,16 @@
 
 #### 3.0 Tasks
 
-- [ ] 3.1 在会话状态中增加与 `permission_mode` 分开的 plan-only 开关，默认关闭，并随会话保存和恢复。
-- [ ] 3.2 在 CLI / REPL / TUI 增加 `/plan`、`/plan on`、`/plan off`。`/plan` 只查看当前状态。
-- [ ] 3.3 在网页增加查看、打开、关闭 plan-only 的控件和对应接口。控件位置不得破坏现有三栏布局。
-- [ ] 3.4 plan-only 打开后，默认图路径只执行读类工具。写类工具被拦截，不改工作区，并提示用户先关闭 plan-only。
-- [ ] 3.5 不修改 `/mode read` 的现有拦截文案和权限行为。
-- [ ] 3.6 plan-only 回合结束时生成有序计划清单和最终规划说明。每条清单至少包含写类动作、目标路径或命令摘要、以及原因。
-- [ ] 3.7 提供批准和拒绝计划的入口。批准只记录认可，不关闭 plan-only，也不执行写类工具。
-- [ ] 3.8 拒绝或未明确批准时，保持 plan-only 打开，并允许继续只读提问。用户要真正改动时，须先 `/plan off`，再发送一条继续执行的消息。
-- [ ] 3.9 新建 `tests/test_plan_only.py`，并补充会话、REPL、TUI、网页相关用例。
-- [ ] 3.10 运行 `pytest tests/test_plan_only.py tests/test_permissions.py tests/test_session.py tests/test_repl.py tests/test_tui.py tests/test_web_commands.py tests/test_web_turns.py`，并运行本父任务中的 CLI `/plan` 命令。网页改动后运行 `npm run build`。
+- [x] 3.1 在会话状态中增加与 `permission_mode` 分开的 plan-only 开关，默认关闭，并随会话保存和恢复。
+- [x] 3.2 在 CLI / REPL / TUI 增加 `/plan`、`/plan on`、`/plan off`。`/plan` 只查看当前状态。
+- [x] 3.3 在网页增加查看、打开、关闭 plan-only 的控件和对应接口。控件位置不得破坏现有三栏布局。
+- [x] 3.4 plan-only 打开后，默认图路径只执行读类工具。写类工具被拦截，不改工作区，并提示用户先关闭 plan-only。
+- [x] 3.5 不修改 `/mode read` 的现有拦截文案和权限行为。
+- [x] 3.6 plan-only 回合结束时生成有序计划清单和最终规划说明。每条清单至少包含写类动作、目标路径或命令摘要、以及原因。
+- [x] 3.7 提供批准和拒绝计划的入口。批准只记录认可，不关闭 plan-only，也不执行写类工具。
+- [x] 3.8 拒绝或未明确批准时，保持 plan-only 打开，并允许继续只读提问。用户要真正改动时，须先 `/plan off`，再发送一条继续执行的消息。
+- [x] 3.9 新建 `tests/test_plan_only.py`，并补充会话、REPL、TUI、网页相关用例。
+- [x] 3.10 运行 `pytest tests/test_plan_only.py tests/test_permissions.py tests/test_session.py tests/test_repl.py tests/test_tui.py tests/test_web_commands.py tests/test_web_turns.py`，并运行本父任务中的 CLI `/plan` 命令。网页改动后运行 `npm run build`。
 
 ### [ ] 4.0 让三端都能在生成、执行和等待中取消，并保留现有超时
 

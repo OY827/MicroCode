@@ -73,6 +73,14 @@ const api = {
       body: JSON.stringify({ path, content }),
     })
   },
+  async postPlan(sessionId, action) {
+    const r = await fetch(`/api/sessions/${sessionId}/plan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action }),
+    })
+    return r
+  },
 }
 
 const EXPLORE_TOOLS = new Set([
@@ -299,6 +307,9 @@ export default function App() {
   const [dirEntries, setDirEntries] = useState({})
   const [expanded, setExpanded] = useState([])
   const [treeError, setTreeError] = useState('')
+  const [planOnly, setPlanOnly] = useState(false)
+  const [planDecision, setPlanDecision] = useState('')
+  const [plan, setPlan] = useState({ summary: '', items: [] })
   const editorRef = useRef(null)
   const editorStateRef = useRef(null)
   const expandedRef = useRef(new Set())
@@ -346,16 +357,23 @@ export default function App() {
     })
   }, [])
 
+  const applyPlanState = useCallback((data) => {
+    setPlanOnly(Boolean(data?.plan_only))
+    setPlanDecision(data?.plan_decision || '')
+    setPlan(data?.plan && typeof data.plan === 'object' ? data.plan : { summary: '', items: [] })
+  }, [])
+
   const loadSession = useCallback(async (id) => {
     const data = await api.getSession(id)
     setMessages(data.messages || [])
+    applyPlanState(data)
     setEvents([])
     setPending(null)
     setEditing(null)
     setRunning(false)
     setTurnId(null)
     loadChanges(id)
-  }, [loadChanges])
+  }, [applyPlanState, loadChanges])
 
   const closeEvents = useCallback(() => {
     if (esRef.current) {
@@ -409,6 +427,7 @@ export default function App() {
             // that is not stored; refresh messages without wiping the log.
             api.getSession(sid).then((sess) => {
               setMessages(sess.messages || [])
+              applyPlanState(sess)
             })
             loadSessions()
           } else {
@@ -429,7 +448,7 @@ export default function App() {
         setRunning(false)
       }
     },
-    [closeEvents, loadChanges, loadSession, loadSessions, refreshTree, reloadCleanEditor]
+    [applyPlanState, closeEvents, loadChanges, loadSession, loadSessions, refreshTree, reloadCleanEditor]
   )
 
   // Open a session and re-attach to a turn that is still waiting or running,
@@ -440,6 +459,7 @@ export default function App() {
       setSessionId(id)
       const data = await api.getSession(id)
       setMessages(data.messages || [])
+      applyPlanState(data)
       setEvents([])
       setPending(null)
       setEditing(null)
@@ -450,7 +470,7 @@ export default function App() {
       loadChanges(id)
       if (active) subscribe(id, active.id)
     },
-    [closeEvents, loadChanges, subscribe]
+    [applyPlanState, closeEvents, loadChanges, subscribe]
   )
 
   const openFile = async (path) => {
@@ -585,12 +605,25 @@ export default function App() {
     await loadSessions()
     setSessionId(data.id)
     setMessages([])
+    applyPlanState(data)
     setEvents([])
     setPending(null)
     setEditing(null)
     setChanges([])
     setDiffOpen(false)
     setRunning(false)
+  }
+
+  const setPlanAction = async (action) => {
+    if (!sessionId || running) return
+    const res = await api.postPlan(sessionId, action)
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      setNotice(body.error || `plan failed: ${res.status}`)
+      return
+    }
+    setNotice('')
+    applyPlanState(body)
   }
 
   const pickSession = (id) => {
@@ -611,6 +644,7 @@ export default function App() {
       closeEvents()
       setSessionId(null)
       setMessages([])
+      applyPlanState({})
       setEvents([])
       setPending(null)
       setEditing(null)
@@ -691,6 +725,25 @@ export default function App() {
           </ul>
           {notice && <p className="sidebar-notice">{notice}</p>}
         </div>
+        <div className="plan-bar">
+          <span>Plan only: {planOnly ? 'on' : 'off'}</span>
+          {planDecision ? <span>decision: {planDecision}</span> : null}
+          <button type="button" onClick={() => setPlanAction('show')} disabled={!sessionId || running}>View</button>
+          <button type="button" onClick={() => setPlanAction('on')} disabled={!sessionId || running || planOnly}>On</button>
+          <button type="button" onClick={() => setPlanAction('off')} disabled={!sessionId || running || !planOnly}>Off</button>
+          <button type="button" onClick={() => setPlanAction('approve')} disabled={!sessionId || running || !planOnly}>Approve</button>
+          <button type="button" onClick={() => setPlanAction('reject')} disabled={!sessionId || running || !planOnly}>Reject</button>
+        </div>
+        {planOnly && Array.isArray(plan.items) && plan.items.length > 0 && (
+          <ol className="plan-list">
+            {plan.items.map((item, index) => (
+              <li key={`${item.action}-${index}`}>
+                {item.action}{item.target ? ` ${item.target}` : ''}{item.why ? ` — ${item.why}` : ''}
+              </li>
+            ))}
+          </ol>
+        )}
+        {planOnly && plan.summary ? <pre className="plan-summary">{plan.summary}</pre> : null}
         <div className="transcript">
           {blocksFromMessages(messages).map((block, i) =>
             block.type === 'chat' ? (

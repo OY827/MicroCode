@@ -1,0 +1,295 @@
+from pathlib import Path
+
+from microcode.app.repl import apply_local_command, run_user_turn
+from microcode.session.plan import PLAN_ONLY_MESSAGE
+from microcode.session.store import SessionStore
+from microcode.tools import create_default_tool_registry
+from microcode.tools.registry import ToolRegistry
+from microcode.types import AgentStep, ChatMessage
+
+
+class ScriptedModel:
+    def __init__(self, steps: list[AgentStep]) -> None:
+        self._steps = steps
+        self.calls = 0
+
+    def next(self, messages: list[ChatMessage], on_text_delta=None) -> AgentStep:
+        step = self._steps[self.calls]
+        self.calls += 1
+        return step
+
+
+def _session(tmp_path: Path, *, plan_only: bool = False):
+    store = SessionStore(tmp_path)
+    session = store.create(str(tmp_path), [{"role": "system", "content": "sys"}])
+    session.plan_only = plan_only
+    session.permission_mode = "yes"
+    store.save(session)
+    return store, session
+
+
+def _write_then_done(path: str = "notes.txt", content: str = "changed\n") -> ScriptedModel:
+    return ScriptedModel(
+        [
+            AgentStep(
+                type="tool_calls",
+                calls=[
+                    {
+                        "id": "1",
+                        "toolName": "write_file",
+                        "input": {
+                            "path": path,
+                            "content": content,
+                            "reason": "record the planned edit",
+                        },
+                    }
+                ],
+            ),
+            AgentStep(type="assistant", content="I would update notes.txt."),
+        ]
+    )
+
+
+def test_intercept_blocks_writes_and_still_runs_reads(tmp_path: Path) -> None:
+    target = tmp_path / "notes.txt"
+    target.write_text("before\n", encoding="utf-8")
+    store, session = _session(tmp_path, plan_only=True)
+    outputs: list[str] = []
+
+    run_user_turn(
+        model=_write_then_done(),
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        user_text="update notes",
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+        on_tool_result=lambda _name, output, _error: outputs.append(str(output)),
+    )
+
+    assert target.read_text(encoding="utf-8") == "before\n"
+    assert any(PLAN_ONLY_MESSAGE in item for item in outputs)
+    assert any("Close plan-only" in item for item in outputs)
+
+    (tmp_path / "readme.txt").write_text("hello plan\n", encoding="utf-8")
+    session = store.load(session.id)
+    read_outputs: list[str] = []
+    run_user_turn(
+        model=ScriptedModel(
+            [
+                AgentStep(
+                    type="tool_calls",
+                    calls=[{"id": "2", "toolName": "read_file", "input": {"path": "readme.txt"}}],
+                ),
+                AgentStep(type="assistant", content="readme says hello plan"),
+            ]
+        ),
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        user_text="read readme",
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+        on_tool_result=lambda _name, output, _error: read_outputs.append(str(output)),
+    )
+    assert any("hello plan" in item for item in read_outputs)
+    assert store.load(session.id).plan_only is True
+
+
+def test_plan_list_from_blocked_writes_and_from_text_only(tmp_path: Path) -> None:
+    (tmp_path / "notes.txt").write_text("before\n", encoding="utf-8")
+    store, session = _session(tmp_path, plan_only=True)
+    run_user_turn(
+        model=_write_then_done(),
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        user_text="plan the edit",
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+    )
+    loaded = store.load(session.id)
+    items = loaded.plan.get("items") or []
+    assert items
+    assert items[0]["action"] == "write_file"
+    assert items[0]["target"] == "notes.txt"
+    assert items[0]["why"]
+    assert "update notes.txt" in str(loaded.plan.get("summary") or "")
+
+    store, session = _session(tmp_path, plan_only=True)
+    run_user_turn(
+        model=ScriptedModel(
+            [
+                AgentStep(
+                    type="assistant",
+                    content="1. write_file notes.txt — keep the greeting in sync\n2. edit README.md — mention plan-only",
+                )
+            ]
+        ),
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        user_text="just plan",
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+    )
+    text_plan = store.load(session.id).plan
+    text_items = text_plan.get("items") or []
+    assert len(text_items) >= 2
+    assert text_items[0]["action"] == "write_file"
+    assert "notes.txt" in text_items[0]["target"]
+    assert text_plan.get("summary")
+    assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "before\n"
+
+
+def test_plan_list_is_not_executed_while_plan_only_is_on(tmp_path: Path) -> None:
+    target = tmp_path / "notes.txt"
+    target.write_text("before\n", encoding="utf-8")
+    store, session = _session(tmp_path, plan_only=True)
+    run_user_turn(
+        model=_write_then_done(content="from-plan\n"),
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        user_text="plan the write",
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+    )
+    loaded = store.load(session.id)
+    assert loaded.plan.get("items")
+    apply_local_command(
+        "/plan approve",
+        model=ScriptedModel([]),
+        tools=ToolRegistry([]),
+        messages=loaded.messages,
+        cwd=str(tmp_path),
+        session=loaded,
+        store=store,
+    )
+    assert target.read_text(encoding="utf-8") == "before\n"
+    assert store.load(session.id).plan_only is True
+
+
+def test_approve_records_decision_and_does_not_write(tmp_path: Path) -> None:
+    target = tmp_path / "notes.txt"
+    target.write_text("before\n", encoding="utf-8")
+    store, session = _session(tmp_path, plan_only=True)
+    run_user_turn(
+        model=_write_then_done(),
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        user_text="plan the write",
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+    )
+    session = store.load(session.id)
+    result = apply_local_command(
+        "/plan approve",
+        model=ScriptedModel([]),
+        tools=ToolRegistry([]),
+        messages=session.messages,
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+    )
+    loaded = store.load(session.id)
+    assert result.handled is True
+    assert "approved" in result.output
+    assert loaded.plan_only is True
+    assert loaded.plan_decision == "approved"
+    assert target.read_text(encoding="utf-8") == "before\n"
+
+    run_user_turn(
+        model=_write_then_done(content="after-approve\n"),
+        tools=create_default_tool_registry(),
+        messages=loaded.messages,
+        user_text="do the write now",
+        cwd=str(tmp_path),
+        session=loaded,
+        store=store,
+    )
+    assert target.read_text(encoding="utf-8") == "before\n"
+    assert store.load(session.id).plan_only is True
+
+
+def test_continue_after_off_allows_writes(tmp_path: Path) -> None:
+    target = tmp_path / "notes.txt"
+    target.write_text("before\n", encoding="utf-8")
+    store, session = _session(tmp_path, plan_only=True)
+    run_user_turn(
+        model=_write_then_done(),
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        user_text="plan the write",
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+    )
+    session = store.load(session.id)
+    apply_local_command(
+        "/plan off",
+        model=ScriptedModel([]),
+        tools=ToolRegistry([]),
+        messages=session.messages,
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+    )
+    session = store.load(session.id)
+    assert session.plan_only is False
+    run_user_turn(
+        model=_write_then_done(content="after-off\n"),
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        user_text="now apply the write",
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+        on_approve=lambda _summary: True,
+    )
+    assert target.read_text(encoding="utf-8") == "after-off\n"
+
+
+def test_reject_and_missing_decision_keep_plan_only_on(tmp_path: Path) -> None:
+    target = tmp_path / "notes.txt"
+    target.write_text("before\n", encoding="utf-8")
+    store, session = _session(tmp_path, plan_only=True)
+    run_user_turn(
+        model=_write_then_done(),
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        user_text="plan the write",
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+    )
+    session = store.load(session.id)
+    assert session.plan_only is True
+    assert session.plan_decision == ""
+
+    result = apply_local_command(
+        "/plan reject",
+        model=ScriptedModel([]),
+        tools=ToolRegistry([]),
+        messages=session.messages,
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+    )
+    loaded = store.load(session.id)
+    assert "rejected" in result.output
+    assert loaded.plan_only is True
+    assert loaded.plan_decision == "rejected"
+
+    run_user_turn(
+        model=_write_then_done(content="after-reject\n"),
+        tools=create_default_tool_registry(),
+        messages=loaded.messages,
+        user_text="try the write",
+        cwd=str(tmp_path),
+        session=loaded,
+        store=store,
+    )
+    assert target.read_text(encoding="utf-8") == "before\n"
+    assert store.load(session.id).plan_only is True

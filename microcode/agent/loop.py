@@ -48,6 +48,7 @@ def run_agent_turn(
     engine: str | None = None,
     thread_id: str | None = None,
     on_event: Callable[..., None] | None = None,
+    plan_only: bool = False,
 ) -> list[ChatMessage]:
     """One user task: model <-> tools until the model answers or hits max_steps.
 
@@ -83,6 +84,7 @@ def run_agent_turn(
             tape=tape,
             thread_id=thread_id,
             on_event=on_event,
+            plan_only=plan_only,
         )
 
     current_messages = list(messages)

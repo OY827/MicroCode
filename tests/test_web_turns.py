@@ -212,3 +212,53 @@ def test_second_turn_is_rejected_until_done(tmp_path, monkeypatch: pytest.Monkey
         body = "".join(response.iter_text())
     assert _parse_sse(body)[-1]["event"] == "done"
     assert SessionStore(tmp_path).load(session_id).messages
+
+
+def test_plan_only_web_turn_blocks_write_and_keeps_plan(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    from microcode.types import AgentStep
+
+    class WriteThenPlan:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def next(self, messages, on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+            self.calls += 1
+            if self.calls == 1:
+                return AgentStep(
+                    type="tool_calls",
+                    calls=[
+                        {
+                            "id": "1",
+                            "toolName": "write_file",
+                            "input": {"path": "notes.txt", "content": "changed\n", "reason": "sync notes"},
+                        }
+                    ],
+                )
+            return AgentStep(type="assistant", content="I would update notes.txt.")
+
+    monkeypatch.setattr(turns, "_model_for", lambda *_args, **_kwargs: WriteThenPlan())
+    (tmp_path / "notes.txt").write_text("before\n", encoding="utf-8")
+    client = _client(tmp_path)
+    session_id = _open_session(client)
+    opened = client.post(f"/api/sessions/{session_id}/plan", json={"action": "on"})
+    assert opened.status_code == 200
+    started = client.post(f"/api/sessions/{session_id}/turns", json={"text": "update notes"})
+    assert started.status_code == 202
+    turn_id = started.json()["turn_id"]
+    with client.stream("GET", f"/api/sessions/{session_id}/turns/{turn_id}/events") as response:
+        body = "".join(response.iter_text())
+    events = _parse_sse(body)
+    results = [item["data"] for item in events if item["event"] == "tool_result"]
+    assert results
+    assert results[0]["is_error"] is True
+    assert "Plan-only is on" in results[0]["output"]
+    assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "before\n"
+    saved = client.get(f"/api/sessions/{session_id}").json()
+    assert saved["plan_only"] is True
+    assert saved["plan"]["items"]
+    approved = client.post(f"/api/sessions/{session_id}/plan", json={"action": "approve"})
+    assert approved.status_code == 200
+    assert approved.json()["plan_only"] is True
+    assert approved.json()["plan_decision"] == "approved"
+    assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "before\n"

@@ -224,6 +224,34 @@ def test_permissions_and_todos_commands_use_app_stores(tmp_path, monkeypatch: py
     assert "No job list." not in _tokens(jobs)
 
 
+def test_plan_control_views_and_toggles_current_session(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    _forbid_model(monkeypatch)
+    client = TestClient(create_app(str(tmp_path), mock=True))
+    session_id = _open_session(client)
+
+    shown = client.get(f"/api/sessions/{session_id}")
+    assert shown.status_code == 200
+    assert shown.json()["plan_only"] is False
+
+    opened = client.post(f"/api/sessions/{session_id}/plan", json={"action": "on"})
+    assert opened.status_code == 200
+    assert opened.json()["plan_only"] is True
+    assert "plan-only: on" in opened.json()["message"]
+
+    viewed = client.post(f"/api/sessions/{session_id}/plan", json={"action": "show"})
+    assert viewed.status_code == 200
+    assert viewed.json()["plan_only"] is True
+
+    slash = _run_text(client, session_id, "/plan")
+    assert "plan-only: on" in _tokens(slash)
+
+    closed = client.post(f"/api/sessions/{session_id}/plan", json={"action": "off"})
+    assert closed.status_code == 200
+    assert closed.json()["plan_only"] is False
+    assert client.get(f"/api/sessions/{session_id}").json()["plan_only"] is False
+
+
 def test_write_approval_then_undo_and_redo(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
     _forbid_model(monkeypatch)

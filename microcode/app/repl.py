@@ -74,6 +74,9 @@ HELP_TEXT = """Local commands:
   /rewind [id]              Restore files from that checkpoint onward
   /mode      Show this session's permission mode
   /mode ask|yes|read        Prompt, auto-approve, or block writes and commands
+  /plan      Show this session's plan-only state
+  /plan on|off              Open or close plan-only
+  /plan approve|reject      Record a plan decision; writes stay blocked while plan-only is on
   /ls [path]                List one folder (no model)
   /tree [path][::depth]     Show a directory tree (no model)
   /grep <pattern>[::path]   Search files (no model)
@@ -122,6 +125,20 @@ PERMISSIONS_USAGE = (
     "/permissions remove write <path>  |  /permissions remove command <cmd>"
 )
 MODE_USAGE = "Usage: /mode  |  /mode ask  |  /mode yes  |  /mode read"
+
+
+def _handle_plan_command(text: str, session: Session | None, store: SessionStore | None) -> str:
+    from microcode.session.plan import PLAN_USAGE, apply_plan_action, parse_plan_command
+
+    if session is None:
+        return "No active session."
+    action = parse_plan_command(text)
+    if action == "help":
+        return PLAN_USAGE
+    output = apply_plan_action(session, action)
+    if store is not None:
+        store.save(session)
+    return output
 
 
 def _handle_permissions_command(text: str, permissions: PermissionStore | None) -> str:
@@ -191,6 +208,8 @@ def handle_local_command(text: str) -> str | None:
         return "redo"
     if command == "/mode" or command.startswith("/mode "):
         return "mode"
+    if command == "/plan" or command.startswith("/plan "):
+        return "plan"
     if command == "/checkpoints":
         return "checkpoints"
     if command == "/rewind-preview" or command.startswith("/rewind-preview "):
@@ -328,6 +347,8 @@ def apply_local_command(
         return LocalCommandResult(handled=True, output=redo_writes(session=session, store=store, cwd=cwd))
     if local == "mode":
         return LocalCommandResult(handled=True, output=_handle_mode_command(text, session, store))
+    if local == "plan":
+        return LocalCommandResult(handled=True, output=_handle_plan_command(text, session, store))
     if local == "checkpoints":
         if session is None:
             return LocalCommandResult(handled=True, output="No active session.")
@@ -470,6 +491,7 @@ def run_user_turn(
             build_system_prompt(system_prompt, cwd, query=user_text, memory=memory),
         )
     next_messages.append({"role": "user", "content": user_text})
+    turn_start = len(next_messages) - 1
     tape = open_turn_tape(cwd, session.id if session is not None else "", turn_id=turn_id)
     if tape is not None:
         tape.record_user(user_text)
@@ -496,6 +518,7 @@ def run_user_turn(
         jobs=jobs,
         usage=usage,
         permission_mode=session.permission_mode if session is not None else "ask",
+        plan_only=bool(session.plan_only) if session is not None else False,
         tape=tape,
         thread_id=session.id if session is not None else None,
         max_steps=max_steps,
@@ -507,6 +530,11 @@ def run_user_turn(
             session.usage = usage.to_dict()
         if current_checkpoint:
             remember_write_group(session, current_checkpoint)
+        if session.plan_only:
+            from microcode.session.plan import build_plan
+
+            session.plan = build_plan(next_messages[turn_start:])
+            session.plan_decision = ""
         if store is not None:
             store.save(session)
     return next_messages

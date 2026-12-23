@@ -57,6 +57,9 @@ def test_handle_local_exit_and_help() -> None:
     assert handle_local_command("/redo") == "redo"
     assert handle_local_command("/mode") == "mode"
     assert handle_local_command("/mode read") == "mode"
+    assert handle_local_command("/plan") == "plan"
+    assert handle_local_command("/plan on") == "plan"
+    assert handle_local_command("/plan off") == "plan"
     assert handle_local_command("/checkpoints") == "checkpoints"
     assert handle_local_command("/rewind") == "rewind"
     assert handle_local_command("/rewind cp_1") == "rewind"
@@ -282,3 +285,25 @@ def test_repl_replay_cost_and_model_switch(tmp_path: Path, capsys) -> None:
     loaded = store.load(session.id)
     assert loaded.model_name == "mock"
     assert loaded.usage["calls"] == 1
+
+
+def test_repl_plan_command_views_and_toggles(tmp_path: Path, capsys) -> None:
+    store = SessionStore(tmp_path)
+    session = store.create(str(tmp_path), [{"role": "system", "content": "sys"}])
+    store.save(session)
+    lines = iter(["/plan", "/plan on", "/plan", "/plan off", "/plan weird", "/exit"])
+    run_repl(
+        model=ScriptedModel([]),
+        tools=_echo_registry(),
+        messages=session.messages,
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+        read_line=lambda: next(lines) + "\n",
+        on_assistant_message=lambda _text: None,
+    )
+    err = capsys.readouterr().err
+    assert "plan-only: off" in err
+    assert "plan-only: on" in err
+    assert "Usage: /plan" in err
+    assert store.load(session.id).plan_only is False
