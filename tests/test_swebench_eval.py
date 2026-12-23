@@ -800,7 +800,19 @@ def test_official_requires_run_id_and_reports_resolved(tmp_path: Path, capsys: p
 def test_default_report_path_matches_the_aggregate_file() -> None:
     from evaluation.swebench import _default_report_path
 
-    assert _default_report_path("microcode-phase8", "gold") == Path("gold.microcode-phase8.json")
+    assert _default_report_path("microcode-phase8", "gold") == Path("evaluation/reports/gold.microcode-phase8.json")
+
+
+def test_official_report_moves_out_of_the_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from evaluation.swebench import _collect_official_report
+
+    monkeypatch.chdir(tmp_path)
+    written = tmp_path / "gold.microcode-phase8.json"
+    written.write_text("{}", encoding="utf-8")
+    stored = _collect_official_report("microcode-phase8", "gold")
+    assert stored == Path("evaluation/reports/gold.microcode-phase8.json")
+    assert stored.is_file()
+    assert not written.exists()
 
 
 def test_official_child_env_puts_lf_hook_first_on_windows() -> None:

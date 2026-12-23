@@ -73,7 +73,7 @@ python -m evaluation.recall --sparse
 
 官方子集的入口是 `python -m evaluation.swebench`。`python -m evaluation` 仍然只跑上面的 4 道本地题和打断评测。本地完成率不能写成 SWE-bench 的 resolved rate。
 
-数据集是本地 JSONL，命令本身不下载 300 道题。不带 `--run` 不会调用模型。`--run` 才使用 `.env` 里的 `MICROCODE_MODEL`。`--no-hints` 不把数据集里的 `hints_text` 写进提示。`--mock` 用离线模型把流程跑完，空 patch 仍写入 predictions。`--official` 把已有的 predictions 交给官方 harness，需要本机 Docker 和已安装的 `swebench`；这一步不调用模型。在 Windows 上，这个子进程会把脚本写成 LF，避免容器里的 bash 把回车符当成命令的一部分。官方报告出来之后，stdout 才有 `resolved:`。
+数据集是本地 JSONL，命令本身不下载 300 道题。不带 `--run` 不会调用模型。`--run` 才使用 `.env` 里的 `MICROCODE_MODEL`。`--no-hints` 不把数据集里的 `hints_text` 写进提示。`--mock` 用离线模型把流程跑完，空 patch 仍写入 predictions。`--official` 把已有的 predictions 交给官方 harness，需要本机 Docker 和已安装的 `swebench`；这一步不调用模型。在 Windows 上，这个子进程会把脚本写成 LF，避免容器里的 bash 把回车符当成命令的一部分。官方报告出来之后，stdout 才有 `resolved:`。聚合报告从当前目录挪到 `evaluation/reports/{model}.{run_id}.json`。
 
 ```powershell
 python -m evaluation.swebench --dataset PATH --list
