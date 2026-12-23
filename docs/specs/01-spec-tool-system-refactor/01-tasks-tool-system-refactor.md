@@ -145,7 +145,7 @@
 - [x] 3.9 新建 `tests/test_tool_timeout.py`。测试可以把时限临时改短以避免真的等待 30/120 秒，但必须断言生产默认值和 5 秒宽限。
 - [x] 3.10 运行 `pytest tests/test_tool_timeout.py tests/test_tools.py tests/test_command_guard.py tests/test_ask_user.py tests/test_jobs.py tests/test_git.py tests/test_web_fetch.py tests/test_web_search.py tests/test_mcp.py`。
 
-### [ ] 4.0 统一错误收口，并保持现有对外行为
+### [x] 4.0 统一错误收口，并保持现有对外行为
 
 #### 4.0 Proof Artifact(s)
 
@@ -158,16 +158,16 @@
 
 #### 4.0 Tasks
 
-- [ ] 4.1 工具参数校验失败时，继续把失败交回为该次工具的错误结果，本轮继续。
-- [ ] 4.2 工具返回 `ok=false` 时，继续把该 `output` 作为错误结果交回模型和用户，不改写既有失败文案。
-- [ ] 4.3 工具执行中出现未捕获异常时，`registry.execute()` 和默认图执行路径都将该次调用收成 `ok=false` 的失败结果，本轮继续。
-- [ ] 4.4 工具执行层超时时，按 3.0 返回失败结果，本轮继续。
-- [ ] 4.5 用户按下中断时，继续按现有方式结束本轮，不把 `KeyboardInterrupt` 改写成普通工具错误。
-- [ ] 4.6 保持现有审批流程、工作区路径限制、拒绝写入 `.env`、只读工具并行和写操作串行。
-- [ ] 4.7 保持 `edit_file` 只做单段替换，`patch_file` 继续承担同一文件的多段替换。
-- [ ] 4.8 现有针对工具成功/失败文案的测试不改断言语义。只为新增超时、契约和未捕获异常补充新测试。
-- [ ] 4.9 新建 `tests/test_tool_errors.py`，覆盖 `registry.execute()` 与图执行路径上的未捕获异常，以及中断不被改写。
-- [ ] 4.10 运行 `pytest tests/test_tool_errors.py tests/test_tools.py tests/test_permissions.py tests/test_command_guard.py tests/test_shortcuts.py tests/test_lc_graph.py`，运行本父任务中的 CLI 失败文案命令，最后运行全量 `pytest`。
+- [x] 4.1 工具参数校验失败时，继续把失败交回为该次工具的错误结果，本轮继续。
+- [x] 4.2 工具返回 `ok=false` 时，继续把该 `output` 作为错误结果交回模型和用户，不改写既有失败文案。
+- [x] 4.3 工具执行中出现未捕获异常时，`registry.execute()` 和默认图执行路径都将该次调用收成 `ok=false` 的失败结果，本轮继续。
+- [x] 4.4 工具执行层超时时，按 3.0 返回失败结果，本轮继续。
+- [x] 4.5 用户按下中断时，继续按现有方式结束本轮，不把 `KeyboardInterrupt` 改写成普通工具错误。
+- [x] 4.6 保持现有审批流程、工作区路径限制、拒绝写入 `.env`、只读工具并行和写操作串行。
+- [x] 4.7 保持 `edit_file` 只做单段替换，`patch_file` 继续承担同一文件的多段替换。
+- [x] 4.8 现有针对工具成功/失败文案的测试不改断言语义。只为新增超时、契约和未捕获异常补充新测试。
+- [x] 4.9 新建 `tests/test_tool_errors.py`，覆盖 `registry.execute()` 与图执行路径上的未捕获异常，以及中断不被改写。
+- [x] 4.10 运行 `pytest tests/test_tool_errors.py tests/test_tools.py tests/test_permissions.py tests/test_command_guard.py tests/test_shortcuts.py tests/test_lc_graph.py`，运行本父任务中的 CLI 失败文案命令，最后运行全量 `pytest`。
 
 ## Requirement Traceability
 
