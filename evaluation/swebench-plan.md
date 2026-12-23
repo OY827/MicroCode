@@ -1,6 +1,6 @@
 # Plan：SWE-bench Lite 评估入口
 
-依据：`docs/specs/swebench-spec.md`。本文件把实现拆成阶段。每阶段结束都要先过该阶段的评估，再进入下一阶段。不写实现。
+依据：`evaluation/swebench-spec.md`。本文件把实现拆成阶段。每阶段结束都要先过该阶段的评估，再进入下一阶段。不写实现。
 
 阶段 8 是人在本机做的官方冒烟，不作为合并条件。阶段 0 到 7 完成，且 Spec 第 6 节的单元与冒烟通过，即可合并。
 
@@ -16,7 +16,7 @@
 
 评估：
 
-- issue 页面能打开，正文指向 `docs/specs/swebench-spec.md`。已核对。
+- issue 页面能打开，正文指向 `evaluation/swebench-spec.md`。已核对。
 - Spec 里出现该编号，且没有别的编号。已核对。
 
 ## 阶段 1：读入与抽样
@@ -162,7 +162,7 @@ python -m evaluation --check
 
 评估：
 
-- 使用一份已经写好的小 JSONL，`--official --run-id` 只带 1 个 `instance_id`。已用 `evaluation/results/phase8-gold.jsonl`、`--run-id microcode-phase8`。聚合报告是 `evaluation/reports/gold.microcode-phase8.json`，`resolved_ids` 为 `pytest-dev__pytest-6116`。`evaluation/results/summary.json` 含 `resolved` 与 `resolved_ids`。
+- 使用一份已经写好的小 JSONL，`--official --run-id` 只带 1 个 `instance_id`。已用 `evaluation/results/phase8-gold.jsonl`、`--run-id microcode-phase8`。聚合报告是仓库根目录的 `gold.microcode-phase8.json`，`resolved_ids` 为 `pytest-dev__pytest-6116`。`evaluation/results/summary.json` 含 `resolved` 与 `resolved_ids`。
 - Docker 或 `swebench` 缺失时退出码仍为 2，predictions 仍在。由阶段 6 的测试覆盖，本阶段未再拆掉 Docker。
 - 出现官方报告之后，stdout 才有 `resolved:`。本机第一次得到 `resolved: 0/1`：Windows 把 `eval.sh` 写成 CRLF，容器里的 bash 把 `\r` 当成命令的一部分。`evaluation/_lf_site/sitecustomize.py` 只放进这个官方子进程的 `PYTHONPATH`，文本文件改为 LF。同一份 JSONL 重跑后为 `resolved: 1/1`，FAIL_TO_PASS 两条通过，PASS_TO_PASS 无失败。
 - 本阶段不跑 100 道，也不跑 300 道。若要实跑子集，另发命令，并在报告里写明 `instance_id` 名单、`seed` 和 `MICROCODE_MODEL`。

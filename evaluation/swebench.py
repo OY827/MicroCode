@@ -781,7 +781,7 @@ def _run_official(
     if code != 0:
         print(f"official harness exited {code}", file=sys.stderr)
         return 1
-    found = Path(report_path) if report_path is not None else _collect_official_report(args.run_id, model_name)
+    found = Path(report_path) if report_path is not None else _default_report_path(args.run_id, model_name)
     try:
         report = read_resolved(found, submitted=len(rows))
     except SwebenchError as error:
@@ -843,27 +843,12 @@ def _attach_resolved(
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def _report_filename(run_id: str, model_name: str) -> str:
+def _default_report_path(run_id: str, model_name: str) -> Path:
+    """Match swebench's aggregate report: ``{model}.{run_id}.json`` in the cwd."""
+
     safe_run = run_id.replace("/", "__")
     safe_model = model_name.replace("/", "__")
-    return f"{safe_model}.{safe_run}.json"
-
-
-def _default_report_path(run_id: str, model_name: str) -> Path:
-    """Official aggregate report, stored under ``evaluation/reports``."""
-
-    return Path("evaluation") / "reports" / _report_filename(run_id, model_name)
-
-
-def _collect_official_report(run_id: str, model_name: str) -> Path:
-    """Move the harness report out of the cwd, then return the stored path."""
-
-    destination = _default_report_path(run_id, model_name)
-    written = Path(_report_filename(run_id, model_name))
-    if written.is_file() and written.resolve() != destination.resolve():
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        written.replace(destination)
-    return destination
+    return Path(f"{safe_model}.{safe_run}.json")
 
 
 def _official_child_env() -> dict[str, str]:

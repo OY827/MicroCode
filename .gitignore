@@ -11,6 +11,5 @@ node_modules/
 evaluation/results/
 evaluation/work/
 logs/
-# SWE-bench aggregate reports: {model}.{run_id}.json
+# SWE-bench aggregate reports written in the cwd: {model}.{run_id}.json
 /*.*.json
-evaluation/reports/*.json
