@@ -202,6 +202,7 @@ def test_fallback_timeout_is_max_internal_plus_grace() -> None:
     assert execution_timeout_seconds("git") == 35
     assert execution_timeout_seconds("web_fetch") == 25
     assert execution_timeout_seconds("web_search") == 20
+    assert execution_timeout_seconds("mcp_fake_echo") == 65
     assert execution_timeout_seconds("mcp__fake__echo") == 65
 
 

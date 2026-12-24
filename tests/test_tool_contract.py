@@ -126,7 +126,7 @@ def test_mcp_cli_adds_connected_tools_to_registry(tmp_path) -> None:
 
     from microcode.tools import create_default_tool_registry
     from microcode.tools.registry import implements_tool
-    from microcode.workspace.mcp import connect_mcp
+    from microcode.workspace.mcp import attach_mcp_tools, connect_mcp
 
     fake_server = Path(__file__).resolve().parent / "fake_mcp_server.py"
     tools = create_default_tool_registry()
@@ -144,10 +144,11 @@ def test_mcp_cli_adds_connected_tools_to_registry(tmp_path) -> None:
         assert bundle.tools
         for tool in bundle.tools:
             assert implements_tool(tool)
-            tools.add(tool)
-        found = tools.find("mcp__fake__echo")
+        attach_mcp_tools(tools, bundle)
+        tools.execute("ToolSearch", {"query": "select:mcp_fake_echo"}, ToolContext(cwd=str(tmp_path)))
+        found = tools.find("mcp_fake_echo")
         assert found is not None
-        result = tools.execute("mcp__fake__echo", {"text": "hi"}, ToolContext(cwd=str(tmp_path)))
+        result = tools.execute("mcp_fake_echo", {"text": "hi"}, ToolContext(cwd=str(tmp_path)))
         assert result.ok
         assert "echo:hi" in result.output
     finally:

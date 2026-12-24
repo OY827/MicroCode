@@ -11,7 +11,7 @@ from microcode.session.store import SessionStore
 from microcode.tools import create_default_tool_registry
 from microcode.tools.registry import ToolContext
 from microcode.types import AgentStep, ChatMessage
-from microcode.workspace.mcp import connect_mcp, mcp_argument_text
+from microcode.workspace.mcp import attach_mcp_tools, connect_mcp, mcp_argument_text
 
 FAKE_SERVER = Path(__file__).resolve().parent / "fake_mcp_server.py"
 
@@ -311,8 +311,8 @@ def _mcp_tools(tmp_path: Path):
         },
     )
     tools = create_default_tool_registry()
-    for tool in bundle.tools:
-        tools.add(tool)
+    attach_mcp_tools(tools, bundle)
+    tools.execute("ToolSearch", {"query": "select:mcp_fake_echo"}, ToolContext(cwd=str(tmp_path)))
     return bundle, tools
 
 
@@ -321,7 +321,8 @@ def test_mcp_argument_text_is_stable_and_star_matches() -> None:
     right = mcp_argument_text({"a": 1, "b": 2})
     assert left == right == '{"a":1,"b":2}'
     assert pattern_matches("*", left)
-    assert parse_rule("mcp__fake__echo(*)").tool == "mcp__fake__echo"
+    assert parse_rule("mcp_fake_echo(*)").tool == "mcp_fake_echo"
+    assert parse_rule("mcp__fake__echo(*)").tool == "mcp_fake_echo"
 
 
 def test_mcp_deny_blocks_call_and_continues_turn(tmp_path: Path) -> None:
@@ -338,7 +339,7 @@ def test_mcp_deny_blocks_call_and_continues_turn(tmp_path: Path) -> None:
                 calls=[
                     {
                         "id": "1",
-                        "toolName": "mcp__fake__echo",
+                        "toolName": "mcp_fake_echo",
                         "input": {"text": "should-not-run"},
                     }
                 ],
@@ -383,7 +384,7 @@ def test_mcp_reject_asks_then_blocks_call(tmp_path: Path) -> None:
                 calls=[
                     {
                         "id": "1",
-                        "toolName": "mcp__fake__echo",
+                        "toolName": "mcp_fake_echo",
                         "input": {"text": secret},
                     }
                 ],
@@ -405,7 +406,7 @@ def test_mcp_reject_asks_then_blocks_call(tmp_path: Path) -> None:
         )
     finally:
         bundle.close()
-    assert asked == ["Call MCP tool mcp__fake__echo?"]
+    assert asked == ["Call MCP tool mcp_fake_echo?"]
     assert not (tmp_path / "mcp-called.txt").exists()
     assert model.calls == 2
     assert messages[-1]["content"] == "kept going"

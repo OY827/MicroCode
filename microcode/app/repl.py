@@ -496,6 +496,7 @@ def run_user_turn(
         system_prompt=system_prompt,
         memory=memory,
         turn_id=turn_id,
+        tools=tools,
     )
     next_messages = run_agent_turn(
         model=model,
@@ -577,6 +578,7 @@ async def arun_user_turn(
         system_prompt=system_prompt,
         memory=memory,
         turn_id=turn_id,
+        tools=tools,
     )
     next_messages = await arun_agent_turn(
         model=model,
@@ -627,12 +629,13 @@ def _prepare_user_turn(
     system_prompt: str | None,
     memory: ProjectMemory | None,
     turn_id: str,
+    tools: ToolRegistry | None = None,
 ) -> tuple[list[ChatMessage], int, Any, WriteCheckpoint]:
     next_messages = list(messages)
     if system_prompt is not None:
         next_messages = apply_system_message(
             next_messages,
-            build_system_prompt(system_prompt, cwd, query=user_text, memory=memory),
+            build_system_prompt(system_prompt, cwd, query=user_text, memory=memory, tools=tools),
         )
     next_messages.append({"role": "user", "content": user_text})
     turn_start = len(next_messages) - 1

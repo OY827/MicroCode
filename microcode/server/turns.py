@@ -16,6 +16,7 @@ from microcode.app.shortcuts import execute_tool_shortcut, parse_tool_shortcut
 from microcode.model.mock import MockModelAdapter
 from microcode.session.store import Session, SessionStore
 from microcode.tools import create_default_tool_registry
+from microcode.workspace.mcp import attach_mcp_tools
 
 SSE_TEXT_LIMIT = 32 * 1024
 # Finished turns stay this long so a disconnected client can still drain the
@@ -206,6 +207,9 @@ async def _arun_turn(app, session: Session, text: str, turn: Turn) -> None:
     message_count = 0
     try:
         tools = create_default_tool_registry()
+        bundle = getattr(app.state, "mcp", None)
+        if bundle is not None:
+            attach_mcp_tools(tools, bundle)
         app.state.permissions.bind_session(session, SessionStore(app.state.cwd))
         local_count = await asyncio.to_thread(_run_local, app, session, text, turn, tools)
         if local_count is not None:

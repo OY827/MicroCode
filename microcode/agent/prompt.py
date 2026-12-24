@@ -12,6 +12,7 @@ def build_system_prompt(
     *,
     query: str | None = None,
     memory: ProjectMemory | None = None,
+    tools: object | None = None,
 ) -> str:
     """Compose the system message: base person + memory + /init notes + skill catalog."""
 
@@ -23,4 +24,14 @@ def build_system_prompt(
     catalog = format_skill_catalog(discover_skills(cwd))
     if catalog:
         text = f"{text.rstrip()}\n\n{catalog}"
+    undiscovered = []
+    getter = getattr(tools, "undiscovered_mcp_names", None)
+    if callable(getter):
+        undiscovered = [str(name) for name in getter() if str(name).strip()]
+    if undiscovered:
+        listed = "\n".join(f"- {name}" for name in undiscovered)
+        text = (
+            f"{text.rstrip()}\n\nUndiscovered MCP tools. "
+            f"Call ToolSearch before using them:\n{listed}"
+        )
     return f"{text.rstrip()}\n\n{COMPACT_HINT}"

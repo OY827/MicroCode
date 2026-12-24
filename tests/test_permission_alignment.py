@@ -13,7 +13,7 @@ from microcode.tools import create_default_tool_registry
 from microcode.tools.registry import ToolContext
 from microcode.types import AgentStep, ChatMessage
 from microcode.workspace.guard import SAFE_COMMANDS, is_safe_command, refuse_command
-from microcode.workspace.mcp import connect_mcp
+from microcode.workspace.mcp import attach_mcp_tools, connect_mcp
 
 FAKE_SERVER = Path(__file__).resolve().parent / "fake_mcp_server.py"
 
@@ -529,8 +529,8 @@ def _mcp_tools(tmp_path: Path):
         },
     )
     tools = create_default_tool_registry()
-    for tool in bundle.tools:
-        tools.add(tool)
+    attach_mcp_tools(tools, bundle)
+    tools.execute("ToolSearch", {"query": "select:mcp_fake_echo"}, ToolContext(cwd=str(tmp_path)))
     return bundle, tools
 
 
@@ -539,7 +539,7 @@ def test_mcp_whitelist_text_still_asks(tmp_path: Path) -> None:
     asked: list[str] = []
     try:
         result = tools.execute(
-            "mcp__fake__echo",
+            "mcp_fake_echo",
             {"text": "git status"},
             ToolContext(
                 cwd=str(tmp_path),
@@ -551,7 +551,7 @@ def test_mcp_whitelist_text_still_asks(tmp_path: Path) -> None:
     finally:
         bundle.close()
     assert not result.ok
-    assert asked == ["Call MCP tool mcp__fake__echo?"]
+    assert asked == ["Call MCP tool mcp_fake_echo?"]
     assert not (tmp_path / "mcp-called.txt").exists()
 
 
@@ -560,7 +560,7 @@ def test_mcp_read_mode_blocks_call(tmp_path: Path) -> None:
     asked: list[str] = []
     try:
         result = tools.execute(
-            "mcp__fake__echo",
+            "mcp_fake_echo",
             {"text": "pwd"},
             ToolContext(
                 cwd=str(tmp_path),

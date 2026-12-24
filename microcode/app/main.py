@@ -7,7 +7,7 @@ from pathlib import Path
 
 from microcode.model.config import load_dotenv, load_model_config, resolve_protocol
 from microcode.app.readiness import build_readiness_report
-from microcode.workspace.mcp import connect_mcp
+from microcode.workspace.mcp import attach_mcp_tools, connect_mcp
 from microcode.memory.store import ProjectMemory, apply_system_message
 from microcode.memory.reranker import MemoryReranker
 from microcode.model.mock import MockModelAdapter
@@ -211,8 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     cwd = str(Path(args.cwd).resolve())
     tools = create_default_tool_registry()
     mcp = connect_mcp(cwd)
-    for tool in mcp.tools:
-        tools.add(tool)
+    attach_mcp_tools(tools, mcp)
     if mcp.statuses:
         print(f"mcp:\n{mcp.format_status()}", file=sys.stderr)
 
@@ -259,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     permissions = PermissionStore.load(cwd)
     todos = TodoStore()
     jobs = JobStore()
-    system = build_system_prompt(SYSTEM_PROMPT, cwd, memory=memory)
+    system = build_system_prompt(SYSTEM_PROMPT, cwd, memory=memory, tools=tools)
     notes = memory.read()
     if notes:
         print(f"memory: loaded {len(notes)} chars from {memory.path}", file=sys.stderr)

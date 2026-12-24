@@ -23,7 +23,7 @@ from microcode.session.permissions import PermissionStore
 from microcode.session.store import SessionStore
 from microcode.session.todos import TodoStore
 from microcode.tui.commands import SLASH_COMMANDS
-from microcode.workspace.mcp import load_mcp_servers
+from microcode.workspace.mcp import connect_mcp, load_mcp_servers
 
 
 TREE_SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".microcode"}
@@ -90,17 +90,15 @@ def _tree_entries(root: str, directory: Path) -> dict:
 
 
 def _mcp_status(cwd: str) -> str:
-    """List configured servers without spawning them (web does not auto-connect)."""
+    """Fallback status before the web process connects MCP."""
 
-    servers = load_mcp_servers(cwd)
+    try:
+        servers = load_mcp_servers(cwd)
+    except Exception as error:  # noqa: BLE001
+        return str(error)
     if not servers:
         return "No MCP servers. Add .microcode/mcp.json"
-    lines = ["Configured MCP servers (not connected in web):"]
-    for name, config in servers.items():
-        command = str(config.get("command") or "")
-        state = "disabled" if config.get("enabled") is False else "configured"
-        lines.append(f"{name}  {state}  command={command}")
-    return "\n".join(lines)
+    return "MCP servers configured."
 
 
 def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
@@ -111,7 +109,13 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.loop = asyncio.get_running_loop()
-        yield
+        bundle = connect_mcp(root)
+        app.state.mcp = bundle
+        app.state.mcp_status = bundle.format_status()
+        try:
+            yield
+        finally:
+            bundle.close()
 
     app = FastAPI(title="microcode-web", lifespan=lifespan)
     app.state.cwd = root
@@ -128,6 +132,7 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
     app.state.todos = TodoStore()
     app.state.jobs = JobStore()
     app.state.memory = ProjectMemory(root, home=root)
+    app.state.mcp = None
     app.state.mcp_status = _mcp_status(root)
 
     @app.get("/api/health")

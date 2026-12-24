@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+from pathlib import Path
 
 
 def _read() -> dict | None:
@@ -22,6 +24,9 @@ def _write(message: dict) -> None:
 
 
 def main() -> None:
+    Path("mcp-server.pid").write_text(str(os.getpid()), encoding="utf-8")
+    sys.stderr.write("fake-mcp-stderr-tail\n")
+    sys.stderr.flush()
     while True:
         message = _read()
         if message is None:
@@ -70,6 +75,8 @@ def main() -> None:
             with open("mcp-called.txt", "a", encoding="utf-8") as handle:
                 handle.write("called\n")
             text = str(arguments.get("text", ""))
+            if text.startswith("env:"):
+                text = os.environ.get(text[4:], "")
             delay = arguments.get("delay", 0)
             try:
                 wait = float(delay)

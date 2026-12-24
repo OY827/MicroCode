@@ -1,6 +1,8 @@
 import json
 import socket
+import sys
 import urllib.request
+from pathlib import Path
 
 import pytest
 
@@ -192,13 +194,23 @@ def test_compact_keep_events_when_history_changes(tmp_path, monkeypatch: pytest.
     assert _tokens(events)
 
 
-def test_mcp_lists_configured_servers_without_connecting(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mcp_lists_connected_servers_after_web_startup(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
     _forbid_model(monkeypatch)
+    fake = Path(__file__).resolve().parent / "fake_mcp_server.py"
     config = tmp_path / ".microcode"
     config.mkdir(parents=True)
     (config / "mcp.json").write_text(
-        json.dumps({"mcpServers": {"demo": {"command": "echo", "args": ["hi"]}}}),
+        json.dumps(
+            {
+                "mcpServers": {
+                    "fake": {
+                        "command": sys.executable,
+                        "args": ["-u", str(fake)],
+                    }
+                }
+            }
+        ),
         encoding="utf-8",
     )
     client = _live_client(create_app(str(tmp_path), mock=True))
@@ -206,9 +218,9 @@ def test_mcp_lists_configured_servers_without_connecting(tmp_path, monkeypatch: 
 
     events = _run_text(client, session_id, "/mcp")
     text = _tokens(events)
-    assert "demo" in text
-    assert "configured" in text
-    assert "echo" in text
+    assert "fake" in text
+    assert "connected" in text
+    assert "not connected in web" not in text
 
 
 def test_permissions_and_todos_commands_use_app_stores(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:

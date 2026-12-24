@@ -10,6 +10,16 @@ from microcode.tools.registry import ToolContext
 FAKE_SERVER = Path(__file__).resolve().parent / "fake_mcp_server.py"
 
 
+def _stdio_config(**extra: object) -> dict:
+    config = {
+        "command": sys.executable,
+        "args": ["-u", str(FAKE_SERVER)],
+        "protocol": "newline-json",
+    }
+    config.update(extra)
+    return config
+
+
 def test_load_mcp_servers_missing(tmp_path: Path) -> None:
     assert load_mcp_servers(tmp_path) == {}
 
@@ -37,21 +47,12 @@ def test_load_mcp_servers_from_json(tmp_path: Path) -> None:
 
 
 def test_connect_mcp_echo_tool(tmp_path: Path) -> None:
-    bundle = connect_mcp(
-        str(tmp_path),
-        {
-            "fake": {
-                "command": sys.executable,
-                "args": ["-u", str(FAKE_SERVER)],
-                "protocol": "newline-json",
-            }
-        },
-    )
+    bundle = connect_mcp(str(tmp_path), {"fake": _stdio_config()})
     try:
         assert bundle.statuses[0].status == "connected"
         assert bundle.tools
         tool = bundle.tools[0]
-        assert tool.name == "mcp__fake__echo"
+        assert tool.name == "mcp_fake_echo"
         result = tool.run({"text": "hi"}, ToolContext(cwd=str(tmp_path)))
         assert result.ok
         assert "echo:hi" in result.output
@@ -74,3 +75,15 @@ def test_connect_mcp_bad_command_is_error(tmp_path: Path) -> None:
 
 def test_handle_local_mcp() -> None:
     assert handle_local_command("/mcp") == "mcp"
+
+
+def test_connect_ignores_protocol_and_uses_remote_name(tmp_path: Path) -> None:
+    bundle = connect_mcp(str(tmp_path), {"fake": _stdio_config(protocol="content-length")})
+    try:
+        assert bundle.statuses[0].status == "connected"
+        result = bundle.tools[0].run({"text": "remote"}, ToolContext(cwd=str(tmp_path)))
+        assert result.ok
+        assert "echo:remote" in result.output
+        assert (tmp_path / "mcp-called.txt").is_file()
+    finally:
+        bundle.close()

@@ -5,7 +5,7 @@ from typing import TypedDict
 from microcode.tools.registry import ToolResult, make_tool
 
 READ_ONLY_TOOLS = frozenset(
-    {"list_files", "file_tree", "read_file", "grep_files", "find_symbols", "find_references"}
+    {"list_files", "file_tree", "read_file", "grep_files", "find_symbols", "find_references", "ToolSearch"}
 )
 NESTED_AGENT_TOOLS = frozenset({"task", "explore"})
 

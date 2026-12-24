@@ -330,7 +330,7 @@ def execution_timeout_seconds(name: str) -> float:
 
     if name in {"task", "explore"}:
         return float(SUBAGENT_TIMEOUT_SECONDS)
-    if name.startswith("mcp__"):
+    if name.startswith("mcp_") or name.startswith("mcp__"):
         return float(MCP_INTERNAL_TIMEOUT_SECONDS) + float(TIMEOUT_GRACE_SECONDS)
     if name in INTERNAL_TIMEOUT_LIMITS:
         return float(INTERNAL_TIMEOUT_LIMITS[name]) + float(TIMEOUT_GRACE_SECONDS)
@@ -539,6 +539,7 @@ class ToolRegistry:
     def __init__(self, tools: list[Any]) -> None:
         self._tools: dict[str, Any] = {}
         self._node: Any = None
+        self.mcp_catalog: Any = None
         for tool in tools:
             self.add(tool)
 
@@ -551,10 +552,28 @@ class ToolRegistry:
         self._tools[wrapped.name] = wrapped
         self._node = None
 
+    def invalidate(self) -> None:
+        self._node = None
+
+    def undiscovered_mcp_names(self) -> list[str]:
+        catalog = self.mcp_catalog
+        if catalog is None:
+            return []
+        return list(catalog.undiscovered_names())
+
     def list(self) -> list[Any]:
-        return list(self._tools.values())
+        catalog = self.mcp_catalog
+        visible = []
+        for tool in self._tools.values():
+            if catalog is not None and catalog.is_hidden(tool.name):
+                continue
+            visible.append(tool)
+        return visible
 
     def find(self, name: str) -> Any | None:
+        catalog = self.mcp_catalog
+        if catalog is not None and catalog.is_hidden(name):
+            return None
         return self._tools.get(name)
 
     def node(self) -> Any:
@@ -567,6 +586,9 @@ class ToolRegistry:
         return self._node
 
     def execute(self, tool_name: str, input_data: Any, context: ToolContext) -> ToolResult:
+        catalog = self.mcp_catalog
+        if catalog is not None and catalog.is_hidden(tool_name):
+            return ToolResult(ok=False, output=f"MCP tool {tool_name} is not discovered")
         tool = self.find(tool_name)
         if tool is None:
             return ToolResult(ok=False, output=f"Unknown tool: {tool_name}")

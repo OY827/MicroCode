@@ -222,10 +222,10 @@ def test_web_command_emits_tool_output_before_final_result(
     assert "stream-two" in result["data"]["output"]
 
 
-def test_web_still_loads_builtin_tools_only() -> None:
+def test_web_connects_mcp_at_startup() -> None:
     root = Path(__file__).resolve().parents[1]
     server = (root / "microcode" / "server" / "app.py").read_text(encoding="utf-8")
     turn_src = (root / "microcode" / "server" / "turns.py").read_text(encoding="utf-8")
-    assert "connect_mcp" not in server
-    assert "connect_mcp" not in turn_src
+    assert "connect_mcp" in server
+    assert "attach_mcp_tools" in turn_src
     assert "create_default_tool_registry()" in turn_src

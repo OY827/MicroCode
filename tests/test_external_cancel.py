@@ -8,11 +8,11 @@ from unittest.mock import patch
 from microcode.agent.cancel import TurnCancel
 from microcode.agent.loop import INTERRUPTED_MESSAGE, run_agent_turn
 from microcode.tools import create_default_tool_registry
-from microcode.tools.registry import ToolContext, ToolRegistry
+from microcode.tools.registry import ToolContext
 from microcode.tools.web_fetch import FETCH_TIMEOUT
 from microcode.tools.web_search import SEARCH_TIMEOUT
 from microcode.types import AgentStep, ChatMessage
-from microcode.workspace.mcp import connect_mcp
+from microcode.workspace.mcp import attach_mcp_tools, connect_mcp
 
 FAKE_SERVER = Path(__file__).resolve().parent / "fake_mcp_server.py"
 
@@ -194,7 +194,9 @@ def _mcp_registry(tmp_path: Path):
             }
         },
     )
-    registry = ToolRegistry(bundle.tools)
+    registry = create_default_tool_registry()
+    attach_mcp_tools(registry, bundle)
+    registry.execute("ToolSearch", {"query": "select:mcp_fake_echo"}, ToolContext(cwd=str(tmp_path)))
     return bundle, registry
 
 
@@ -215,7 +217,7 @@ def test_mcp_cancel_ends_turn_and_drops_late_result(tmp_path: Path) -> None:
 
     try:
         messages = _tool_turn(
-            "mcp__fake__echo",
+            "mcp_fake_echo",
             {"text": "late-mcp-body", "delay": 2},
             registry,
             cwd=str(tmp_path),
@@ -248,7 +250,7 @@ def test_mcp_timeout_is_not_cancel(tmp_path: Path) -> None:
         except RuntimeError as error:
             text = str(error)
         result = registry.execute(
-            "mcp__fake__echo",
+            "mcp_fake_echo",
             {"text": "ok"},
             ToolContext(cwd=str(tmp_path), permission_mode="yes"),
         )
@@ -268,6 +270,6 @@ def test_web_does_not_auto_connect_mcp() -> None:
     server = (root / "microcode" / "server" / "app.py").read_text(encoding="utf-8")
     turns = (root / "microcode" / "server" / "turns.py").read_text(encoding="utf-8")
     assert "connect_mcp" in cli
-    assert "connect_mcp" not in server
-    assert "connect_mcp" not in turns
+    assert "connect_mcp" in server
+    assert "attach_mcp_tools" in turns
     assert "create_default_tool_registry()" in turns

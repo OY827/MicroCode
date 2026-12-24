@@ -70,7 +70,9 @@ def parse_rule(text: str) -> Rule:
     effect: Effect = "deny" if match.group("deny") else "allow"
     pattern = match.group("pattern")
     rendered = f"deny: {tool}({pattern})" if effect == "deny" else f"{tool}({pattern})"
-    return Rule(tool=tool, pattern=pattern, effect=effect, raw=rendered)
+    from microcode.workspace.mcp_wrapper import canonical_mcp_rule_tool
+
+    return Rule(tool=canonical_mcp_rule_tool(tool), pattern=pattern, effect=effect, raw=rendered)
 
 
 def pattern_matches(pattern: str, text: str) -> bool:
