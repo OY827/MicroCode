@@ -1,3 +1,4 @@
+import os
 import time
 
 import pytest
@@ -7,7 +8,9 @@ from microcode.memory.vector import (
     SparseVectorStore,
     _load_minilm_encoder,
     classify_content,
+    configure_hf_proxy,
     default_dense_encoder,
+    hf_proxy_url,
     parse_notes,
     reciprocal_rank_fusion,
     reset_default_dense_encoder,
@@ -84,6 +87,53 @@ def test_dense_store_disabled_without_encoder() -> None:
 def test_dense_load_respects_disable_env(monkeypatch) -> None:
     monkeypatch.setenv("MICROCODE_DENSE_MEMORY", "0")
     assert _load_minilm_encoder() is None
+
+
+def test_hf_proxy_url_adds_http_scheme(monkeypatch) -> None:
+    monkeypatch.delenv("MICROCODE_HF_PROXY", raising=False)
+    assert hf_proxy_url() == ""
+    monkeypatch.setenv("MICROCODE_HF_PROXY", "127.0.0.1:7897")
+    assert hf_proxy_url() == "http://127.0.0.1:7897"
+    monkeypatch.setenv("MICROCODE_HF_PROXY", "http://127.0.0.1:7897")
+    assert hf_proxy_url() == "http://127.0.0.1:7897"
+
+
+def test_configure_hf_proxy_sets_hub_client_only(monkeypatch) -> None:
+    pytest.importorskip("huggingface_hub")
+    captured: dict = {}
+
+    def fake_set_client_factory(factory) -> None:
+        captured["client"] = factory()
+
+    def fake_set_async_client_factory(factory) -> None:
+        captured["async"] = True
+
+    monkeypatch.setenv("MICROCODE_HF_PROXY", "http://127.0.0.1:7897")
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.setattr("huggingface_hub.set_client_factory", fake_set_client_factory)
+    monkeypatch.setattr("huggingface_hub.utils._http.set_async_client_factory", fake_set_async_client_factory)
+    assert configure_hf_proxy() == "http://127.0.0.1:7897"
+    client = captured["client"]
+    try:
+        assert client.trust_env is False
+        assert os.environ.get("HTTP_PROXY") in {None, ""}
+        assert os.environ.get("HTTPS_PROXY") in {None, ""}
+    finally:
+        client.close()
+
+
+def test_configure_hf_proxy_noop_without_env(monkeypatch) -> None:
+    monkeypatch.delenv("MICROCODE_HF_PROXY", raising=False)
+    called = {"n": 0}
+
+    def boom(*_args, **_kwargs):
+        called["n"] += 1
+        raise AssertionError("HF client factory should stay unchanged")
+
+    monkeypatch.setattr("huggingface_hub.set_client_factory", boom)
+    assert configure_hf_proxy() == ""
+    assert called["n"] == 0
 
 
 def test_dense_load_times_out_and_degrades(monkeypatch) -> None:

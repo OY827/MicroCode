@@ -201,6 +201,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     load_dotenv()
+    from microcode.memory.vector import configure_hf_proxy
+
+    configure_hf_proxy()
     if args.readiness or args.readiness_json:
         report = build_readiness_report()
         if args.readiness_json:

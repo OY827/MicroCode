@@ -191,6 +191,61 @@ def dense_memory_disabled() -> bool:
     return raw in {"0", "false", "no", "off"}
 
 
+def hf_proxy_url() -> str:
+    """Proxy used only by Hugging Face downloads. Empty means leave HF on its default path."""
+
+    raw = (os.environ.get("MICROCODE_HF_PROXY") or "").strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        return f"http://{raw}"
+    return raw
+
+
+def configure_hf_proxy() -> str:
+    """Point huggingface_hub at MICROCODE_HF_PROXY without changing process-wide proxy env.
+
+    The campus model API stays on MICROCODE_DIRECT_HOSTS and does not use this proxy.
+    """
+
+    proxy = hf_proxy_url()
+    if not proxy:
+        return ""
+    try:
+        import httpx
+        from huggingface_hub import set_client_factory
+        from huggingface_hub.utils._http import hf_request_event_hook, set_async_client_factory
+    except ImportError:
+        return ""
+
+    def client_factory() -> httpx.Client:
+        return httpx.Client(
+            proxy=proxy,
+            trust_env=False,
+            event_hooks={"request": [hf_request_event_hook]},
+            follow_redirects=True,
+            timeout=None,
+        )
+
+    def async_client_factory() -> httpx.AsyncClient:
+        from huggingface_hub.utils._http import async_hf_request_event_hook, async_hf_response_event_hook
+
+        return httpx.AsyncClient(
+            proxy=proxy,
+            trust_env=False,
+            event_hooks={
+                "request": [async_hf_request_event_hook],
+                "response": [async_hf_response_event_hook],
+            },
+            follow_redirects=True,
+            timeout=None,
+        )
+
+    set_client_factory(client_factory)
+    set_async_client_factory(async_client_factory)
+    return proxy
+
+
 DEFAULT_DENSE_LOAD_TIMEOUT = 30.0
 
 
@@ -244,6 +299,7 @@ def _load_minilm_encoder() -> Encoder | None:
 
     if dense_memory_disabled():
         return None
+    configure_hf_proxy()
     try:
         from sentence_transformers import SentenceTransformer
     except ImportError:
