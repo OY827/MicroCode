@@ -146,7 +146,7 @@ def _run_add(paths: list[str], context) -> ToolResult:
         rels.append(relative_workspace_path(context.cwd, target))
 
     command = "git add " + " ".join(rels)
-    if not context.approve(f"Stage files?\n" + "\n".join(rels), kind="command", key=command):
+    if not context.approve(f"Stage files?\n" + "\n".join(rels), kind="command", key=command, tool="git"):
         return ToolResult(ok=False, output=context.reject_text(f"command: {command}"))
 
     code, stdout, stderr = _run_git(["add", "--", *rels], context.cwd, context)
@@ -169,7 +169,7 @@ def _run_commit(cwd: str, message: str, context) -> ToolResult:
         return ToolResult(ok=False, output=staged_err or "git diff --cached failed")
 
     command = f"git commit -m {message}"
-    if not context.approve(f"Create git commit?\n{message}", kind="command", key=command):
+    if not context.approve(f"Create git commit?\n{message}", kind="command", key=command, tool="git"):
         return ToolResult(ok=False, output=context.reject_text(f"command: {command}"))
 
     code, stdout, stderr = _run_git(["commit", "-m", message], cwd, context)

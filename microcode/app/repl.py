@@ -149,8 +149,7 @@ def _handle_permissions_command(text: str, permissions: PermissionStore | None) 
         return permissions.format()
     if action == "clear":
         permissions.clear()
-        permissions.save()
-        return "Cleared remembered permissions."
+        return "Cleared session and local permission rules."
     if action == "remove":
         removed = False
         if kind == "write":
@@ -158,7 +157,6 @@ def _handle_permissions_command(text: str, permissions: PermissionStore | None) 
         elif kind == "command":
             removed = permissions.remove("command", key)
         if removed:
-            permissions.save()
             return f"Removed {kind} {key}"
         return f"Not found: {kind} {key}"
     return PERMISSIONS_USAGE
@@ -268,6 +266,8 @@ def apply_local_command(
     local = handle_local_command(text)
     if local is None:
         return LocalCommandResult(handled=False)
+    if permissions is not None and session is not None:
+        permissions.bind_session(session, store)
     if local == "exit":
         return LocalCommandResult(handled=True, exit=True, output="bye")
     current = list(messages)
@@ -485,6 +485,8 @@ def run_user_turn(
 ) -> list[ChatMessage]:
     """Append one user message and run the agent loop on the shared history."""
 
+    if permissions is not None and session is not None:
+        permissions.bind_session(session, store)
     next_messages, turn_start, tape, current_checkpoint = _prepare_user_turn(
         model=model,
         messages=messages,

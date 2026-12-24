@@ -392,6 +392,8 @@ def _bind_prompts(
         decision = approval_box.get("decision", "no")
         if decision == "always":
             return "always"
+        if decision == "session":
+            return "session"
         return decision == "yes"
 
     def on_ask(question: str) -> str:
@@ -435,6 +437,8 @@ def _bind_prompts(
             return WriteDecision(allow=True, content=str(approval_box.get("content", proposed)))
         if decision == "always":
             return WriteDecision(allow=True, remember=True)
+        if decision == "session":
+            return WriteDecision(allow=True, session=True)
         if decision == "yes":
             return WriteDecision(allow=True)
         return WriteDecision(allow=False)

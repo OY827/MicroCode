@@ -1,5 +1,7 @@
-import json
 from pathlib import Path
+
+import pytest
+import yaml
 
 from microcode.session.permissions import (
     PermissionStore,
@@ -13,6 +15,11 @@ from microcode.app.repl import run_repl, run_user_turn
 from microcode.tools.registry import ToolContext
 from microcode.tools import create_default_tool_registry
 from microcode.types import AgentStep, ChatMessage
+
+
+@pytest.fixture(autouse=True)
+def _isolate_user_permissions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MICROCODE_HOME", str(tmp_path / "user-home"))
 
 
 class ScriptedModel:
@@ -66,8 +73,8 @@ def test_store_round_trip(tmp_path: Path) -> None:
     assert loaded.is_allowed("write", r"notes.txt")
     assert loaded.is_allowed("command", "pytest -q")
     assert not loaded.is_allowed("command", "pytest")
-    data = json.loads((tmp_path / ".microcode" / "permissions.json").read_text(encoding="utf-8"))
-    assert data == {"writes": ["notes.txt"], "commands": ["pytest -q"]}
+    data = yaml.safe_load((tmp_path / ".microcode" / "permissions.local.yaml").read_text(encoding="utf-8"))
+    assert data == {"rules": ["write_file(notes.txt)", "run_command(pytest -q)"]}
 
 
 def test_store_remove_and_clear(tmp_path: Path) -> None:
@@ -111,7 +118,8 @@ def test_always_remembers_write_and_skips_next_prompt(tmp_path: Path) -> None:
     assert len(asked) == 1
     assert store.writes == ["hello.txt"]
     assert (tmp_path / "hello.txt").read_text(encoding="utf-8") == "two\n"
-    assert json.loads(store.path.read_text(encoding="utf-8"))["writes"] == ["hello.txt"]
+    data = yaml.safe_load(store.local_path.read_text(encoding="utf-8"))
+    assert data["rules"] == ["write_file(hello.txt)"]
 
 
 def test_yes_once_does_not_remember(tmp_path: Path) -> None:
@@ -137,7 +145,7 @@ def test_yes_once_does_not_remember(tmp_path: Path) -> None:
 
     assert asked == 2
     assert store.writes == []
-    assert not store.path.is_file()
+    assert not store.local_path.is_file()
 
 
 def test_auto_approve_does_not_remember(tmp_path: Path) -> None:
@@ -150,7 +158,7 @@ def test_auto_approve_does_not_remember(tmp_path: Path) -> None:
     )
     assert result.ok
     assert store.writes == []
-    assert not store.path.is_file()
+    assert not store.local_path.is_file()
 
 
 def test_remembered_command_skips_prompt(tmp_path: Path) -> None:
@@ -184,7 +192,8 @@ def test_always_remembers_command(tmp_path: Path) -> None:
     )
     assert result.ok
     assert store.commands == [command]
-    assert json.loads(store.path.read_text(encoding="utf-8"))["commands"] == [command]
+    data = yaml.safe_load(store.local_path.read_text(encoding="utf-8"))
+    assert data["rules"] == [f"run_command({command})"]
 
 
 def test_user_turn_uses_remembered_write(tmp_path: Path) -> None:
@@ -251,8 +260,8 @@ def test_repl_permissions_commands(tmp_path: Path, capsys) -> None:
     assert "Removed write notes.txt" in err
     assert "Not found: write missing.txt" in err
     assert "Usage:" in err
-    assert "Cleared remembered permissions." in err
-    assert "No remembered permissions." in err
+    assert "Cleared session and local permission rules." in err
+    assert "无规则" in err
     reloaded = PermissionStore.load(tmp_path)
     assert reloaded.writes == []
     assert reloaded.commands == []
@@ -327,6 +336,43 @@ def test_repl_mode_command_persists(tmp_path: Path, capsys) -> None:
     assert "auto-approve" in err
     loaded = store.load(session.id)
     assert loaded.permission_mode == "yes"
+
+
+def test_user_reject_continues_turn(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    session = store.create(str(tmp_path), [{"role": "system", "content": "sys"}])
+    store.save(session)
+    asked: list[str] = []
+    model = ScriptedModel(
+        [
+            AgentStep(
+                type="tool_calls",
+                calls=[
+                    {
+                        "id": "1",
+                        "toolName": "write_file",
+                        "input": {"path": "notes.txt", "content": "hi\n"},
+                    }
+                ],
+            ),
+            AgentStep(type="assistant", content="kept going"),
+        ]
+    )
+    messages = run_user_turn(
+        model=model,
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        user_text="write notes",
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+        on_approve=lambda summary: asked.append(summary) or False,
+        permissions=PermissionStore.load(tmp_path),
+    )
+    assert asked
+    assert not (tmp_path / "notes.txt").exists()
+    assert model.calls == 2
+    assert messages[-1]["content"] == "kept going"
 
 
 def test_user_turn_honors_session_read_mode(tmp_path: Path) -> None:

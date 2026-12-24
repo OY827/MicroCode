@@ -14,6 +14,8 @@ def apply_file_change(
     context: ToolContext,
     input_path: str,
     new_content: str,
+    *,
+    tool: str = "write_file",
 ) -> ToolResult:
     target = resolve_tool_path(context, input_path)
     if target.name in PROTECTED_NAMES:
@@ -38,7 +40,9 @@ def apply_file_change(
     if context.on_write_preview:
         context.on_write_preview(input_path, preview)
     relpath = relative_workspace_path(context.cwd, target)
-    revised = context.revise_write(input_path, new_content, preview, kind="write", key=relpath)
+    revised = context.revise_write(
+        input_path, new_content, preview, kind="write", key=relpath, tool=tool
+    )
     if revised is None:
         return ToolResult(ok=False, output=context.reject_text(f"write to {input_path}"))
     edited = revised != new_content

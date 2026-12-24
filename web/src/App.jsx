@@ -818,6 +818,7 @@ export default function App() {
               {editing === null ? (
                 <>
                   <button onClick={() => decide({ decision: 'yes' })}>Yes</button>
+                  <button onClick={() => decide({ decision: 'session' })}>Session</button>
                   <button onClick={() => decide({ decision: 'always' })}>Always</button>
                   <button onClick={() => setEditing(pending.proposed ?? '')}>Edit</button>
                   <button className="danger" onClick={() => decide({ decision: 'no' })}>No</button>

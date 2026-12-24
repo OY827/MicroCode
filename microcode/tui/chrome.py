@@ -252,7 +252,7 @@ def render_permission_prompt(pending: PendingPrompt, width: int | None = None) -
         border_line("top", cols, colors.approval),
         panel_row(f"{colors.bold}Approve write or command{RESET}", cols, colors.approval),
         panel_row(pending.summary, cols, colors.approval),
-        panel_row("[y] yes once   [a] always   [n] no   [e] edit   Esc deny", cols, colors.approval),
+        panel_row("[y] yes once   [s] session   [a] always   [n] no   [e] edit   Esc deny", cols, colors.approval),
         border_line("bottom", cols, colors.approval),
     ]
     return "\n".join(body)

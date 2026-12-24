@@ -97,7 +97,7 @@ def _format_results(query: str, results: list[dict[str, str]]) -> str:
 
 def _run(input_data: dict, context) -> ToolResult:
     query = input_data["query"]
-    if not context.approve(f"Search the web?\n{query}", kind="command", key=f"web_search {query}"):
+    if not context.approve(f"Search the web?\n{query}", kind="command", key=query, tool="web_search"):
         return ToolResult(ok=False, output=context.reject_text(f"search: {query}"))
 
     try:

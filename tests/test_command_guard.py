@@ -1,3 +1,4 @@
+from microcode.session.permissions import PermissionStore
 from microcode.workspace.guard import refuse_command, split_command_line
 from microcode.tools.registry import ToolContext
 from microcode.tools import create_default_tool_registry
@@ -28,6 +29,23 @@ def test_allow_pytest_and_python() -> None:
     assert refuse_command('python -c "print(1 && 2)"') is None
 
 
+def test_ordinary_git_push_is_not_blacklisted() -> None:
+    assert refuse_command("git push") is None
+    assert refuse_command("git push origin main") is None
+
+
+def test_refuse_remaining_hard_blocks() -> None:
+    assert refuse_command("")
+    assert refuse_command("echo hi\necho bye")
+    assert refuse_command("del /s tmp")
+    assert refuse_command("rd /s tmp")
+    assert refuse_command("chmod 777 secrets")
+    assert refuse_command("git push -f origin main")
+    assert refuse_command("powershell -enc AAAA")
+    assert refuse_command("shutdown /s")
+    assert refuse_command("format c:")
+
+
 def test_run_command_blocks_before_ask(tmp_path) -> None:
     asked: list[str] = []
     result = create_default_tool_registry().execute(
@@ -37,4 +55,24 @@ def test_run_command_blocks_before_ask(tmp_path) -> None:
     )
     assert not result.ok
     assert "Refusing" in result.output
+    assert asked == []
+
+
+def test_blacklist_survives_allow(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("MICROCODE_HOME", str(tmp_path / "user-home"))
+    asked: list[str] = []
+    store = PermissionStore.load(tmp_path)
+    store.allow("command", "git push --force origin main")
+    result = create_default_tool_registry().execute(
+        "run_command",
+        {"command": "git push --force origin main"},
+        ToolContext(
+            cwd=str(tmp_path),
+            on_approve=lambda summary: asked.append(summary) or True,
+            permissions=store,
+            permission_mode="yes",
+        ),
+    )
+    assert not result.ok
+    assert "push --force" in result.output
     assert asked == []

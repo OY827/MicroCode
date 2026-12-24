@@ -41,22 +41,24 @@ class WriteDecision:
 
     allow: bool
     remember: bool = False
+    session: bool = False
     content: str | None = None
 
 
-def interpret_write_decision(decision: Any, proposed: str) -> tuple[str | None, bool]:
-    """Return (text to write, remember). None means the write was rejected."""
+def interpret_write_decision(decision: Any, proposed: str) -> tuple[str | None, str | None]:
+    """Return (text to write, persist). None text means the write was rejected."""
 
     if isinstance(decision, WriteDecision):
         if not decision.allow:
-            return None, False
-        return proposed if decision.content is None else decision.content, decision.remember
-    from microcode.session.permissions import parse_decision
+            return None, None
+        persist = "always" if decision.remember else "session" if decision.session else "once"
+        return proposed if decision.content is None else decision.content, persist
+    from microcode.session.permissions import parse_approval
 
-    allowed, remember = parse_decision(decision)
+    allowed, persist = parse_approval(decision)
     if not allowed:
-        return None, False
-    return proposed, remember
+        return None, None
+    return proposed, persist
 
 
 @dataclass(slots=True)
@@ -80,18 +82,40 @@ class ToolContext:
     timeout_scope: Any = None
     cancel: Any = None
     on_tool_output: Callable[[str], None] | None = None
+    permission_error: str | None = None
 
-    def approve(self, summary: str, *, kind: Kind | None = None, key: str | None = None) -> bool:
+    def approve(
+        self,
+        summary: str,
+        *,
+        kind: Kind | None = None,
+        key: str | None = None,
+        tool: str | None = None,
+    ) -> bool:
         """Return True when the user allows a write or command. None means auto-approve."""
 
-        from microcode.session.permissions import normalize_permission_mode, parse_decision
-
+        from microcode.session.permissions import (
+            normalize_permission_mode,
+            parse_approval,
+            tool_subject,
+        )
+        self.permission_error = None
+        decided = None
+        if self.permissions is not None and key and (tool or kind):
+            tool_name, subject = tool_subject(kind or "command", key, tool)
+            decided = self.permissions.decide(tool_name, subject)
+            if decided.error:
+                self.permission_error = decided.error
+                return False
+            if decided.effect == "deny":
+                self.permission_error = f"Permission denied by {decided.layer} rule"
+                return False
         mode = normalize_permission_mode(self.permission_mode)
         if mode == "read":
             return False
-        if mode == "yes":
+        if decided is not None and decided.effect == "allow":
             return True
-        if self.permissions is not None and kind and key and self.permissions.is_allowed(kind, key):
+        if mode == "yes":
             return True
         if self.on_approve is None:
             return True
@@ -103,10 +127,10 @@ class ToolContext:
         self._record_wait("approval", started)
         if self.cancel is not None:
             self.cancel.raise_if_cancelled()
-        allowed, remember = parse_decision(decision)
-        if allowed and remember and self.permissions is not None and kind and key:
-            if self.permissions.allow(kind, key):
-                self.permissions.save()
+        allowed, persist = parse_approval(decision)
+        if allowed and persist in {"session", "always"} and self.permissions is not None and key and (tool or kind):
+            tool_name, subject = tool_subject(kind or "command", key, tool)
+            self.permissions.remember(tool_name, subject, persist)
         return allowed
 
     def revise_write(
@@ -117,6 +141,7 @@ class ToolContext:
         *,
         kind: Kind | None = None,
         key: str | None = None,
+        tool: str | None = None,
     ) -> str | None:
         """Return the text to write, or None when the user rejects the change.
 
@@ -124,14 +149,25 @@ class ToolContext:
         mode skip the editor and keep the model's text.
         """
 
-        from microcode.session.permissions import normalize_permission_mode
+        from microcode.session.permissions import normalize_permission_mode, tool_subject
 
+        self.permission_error = None
+        decided = None
+        if self.permissions is not None and key and (tool or kind):
+            tool_name, subject = tool_subject(kind or "write", key, tool)
+            decided = self.permissions.decide(tool_name, subject)
+            if decided.error:
+                self.permission_error = decided.error
+                return None
+            if decided.effect == "deny":
+                self.permission_error = f"Permission denied by {decided.layer} rule"
+                return None
         mode = normalize_permission_mode(self.permission_mode)
         if mode == "read":
             return None
-        if mode == "yes":
+        if decided is not None and decided.effect == "allow":
             return proposed
-        if self.permissions is not None and kind and key and self.permissions.is_allowed(kind, key):
+        if mode == "yes":
             return proposed
         started = time.perf_counter()
         with self._timeout_wait():
@@ -146,15 +182,17 @@ class ToolContext:
         self._record_wait("approval", started)
         if self.cancel is not None:
             self.cancel.raise_if_cancelled()
-        content, remember = interpret_write_decision(decision, proposed)
-        if content is not None and remember and self.permissions is not None and kind and key:
-            if self.permissions.allow(kind, key):
-                self.permissions.save()
+        content, persist = interpret_write_decision(decision, proposed)
+        if content is not None and persist in {"session", "always"} and self.permissions is not None and key and (tool or kind):
+            tool_name, subject = tool_subject(kind or "write", key, tool)
+            self.permissions.remember(tool_name, subject, persist)
         return content
 
     def reject_text(self, what: str) -> str:
         from microcode.session.permissions import normalize_permission_mode
 
+        if self.permission_error:
+            return self.permission_error
         if normalize_permission_mode(self.permission_mode) == "read":
             return f"Read-only mode: {what} blocked this session."
         return f"User rejected {what}"

@@ -85,6 +85,7 @@ def test_render_permission_prompt_lists_choices() -> None:
     )
     assert "Need approval for notes.txt" in rendered
     assert "[y] yes once" in rendered
+    assert "[s] session" in rendered
 
 
 def test_matching_slash_commands_filters_prefix() -> None:

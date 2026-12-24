@@ -169,6 +169,8 @@ def execute_tool_shortcut(
     on_tool_output=None,
 ) -> ToolResult:
     checkpoint = WriteCheckpoint()
+    if permissions is not None and session is not None:
+        permissions.bind_session(session, store)
     permission_mode = session.permission_mode if session is not None else "ask"
     started = time.perf_counter()
     result = tools.execute(

@@ -13,6 +13,7 @@ dependencies = [
     "langchain-openai",
     "langchain-anthropic",
     "langgraph-checkpoint-sqlite",
+    "PyYAML",
 ]
 
 [project.optional-dependencies]

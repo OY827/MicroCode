@@ -67,7 +67,9 @@ def main() -> None:
         if method == "tools/call":
             params = message.get("params") or {}
             arguments = params.get("arguments") or {}
-            text = arguments.get("text", "")
+            with open("mcp-called.txt", "a", encoding="utf-8") as handle:
+                handle.write("called\n")
+            text = str(arguments.get("text", ""))
             delay = arguments.get("delay", 0)
             try:
                 wait = float(delay)

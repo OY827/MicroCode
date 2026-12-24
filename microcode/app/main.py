@@ -14,7 +14,7 @@ from microcode.model.mock import MockModelAdapter
 from microcode.model.factory import apply_model_switch, create_model_adapter, model_label
 from microcode.session.permissions import PermissionStore
 from microcode.agent.prompt import build_system_prompt
-from microcode.app.repl import run_repl, run_user_turn
+from microcode.app.repl import apply_local_command, handle_local_command, run_repl, run_user_turn
 from microcode.session.store import SessionStore
 from microcode.memory.note import finish_session_memory
 from microcode.workspace.skills import discover_skills
@@ -79,13 +79,15 @@ def _print_event(event: dict) -> None:
 
 def _ask_approval(summary: str) -> bool | str:
     print(f"? {summary}", file=sys.stderr)
-    print("Approve? [y/N/a] ", end="", file=sys.stderr, flush=True)
+    print("Approve? [y/N/s/a] ", end="", file=sys.stderr, flush=True)
     line = sys.stdin.readline()
     if not line:
         return False
     text = line.strip().lower()
     if text in {"a", "always"}:
         return "always"
+    if text in {"s", "session"}:
+        return "session"
     return text in {"y", "yes"}
 
 
@@ -97,13 +99,15 @@ def _ask_revise_write(path: str, proposed: str, preview: str):
     print(f"? Write {path}?", file=sys.stderr)
     if preview:
         print(preview, file=sys.stderr)
-    print("Approve? [y/N/a/e] ", end="", file=sys.stderr, flush=True)
+    print("Approve? [y/N/s/a/e] ", end="", file=sys.stderr, flush=True)
     line = sys.stdin.readline()
     if not line:
         return WriteDecision(allow=False)
     text = line.strip().lower()
     if text in {"a", "always"}:
         return WriteDecision(allow=True, remember=True)
+    if text in {"s", "session"}:
+        return WriteDecision(allow=True, session=True)
     if text in {"y", "yes"}:
         return WriteDecision(allow=True)
     if text != "e":
@@ -262,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
     if permissions.writes or permissions.commands:
         print(
             f"permissions: {len(permissions.writes)} writes, "
-            f"{len(permissions.commands)} commands from {permissions.path}",
+            f"{len(permissions.commands)} commands from {permissions.local_path}",
             file=sys.stderr,
         )
     skill_count = len(discover_skills(cwd))
@@ -316,6 +320,8 @@ def _run_session(
         store.save(session)
         print(f"session: {session.id}", file=sys.stderr)
 
+    if permissions is not None:
+        permissions.bind_session(session, store)
     usage = UsageLedger.from_dict(session.usage)
     if args.yes:
         session.permission_mode = "yes"
@@ -331,22 +337,44 @@ def _run_session(
     use_tui = should_use_tui(once=args.once, force=force_tui)
 
     if args.prompt and not use_tui:
-        messages = run_user_turn(
-            model=model,
-            tools=tools,
-            messages=messages,
-            user_text=args.prompt,
-            cwd=cwd,
-            session=session,
-            store=store,
-            permissions=permissions,
-            todos=todos,
-            jobs=jobs,
-            system_prompt=SYSTEM_PROMPT,
-            memory=memory,
-            usage=usage,
-            **callbacks,
-        )
+        if handle_local_command(args.prompt):
+            local = apply_local_command(
+                args.prompt,
+                model=model,
+                tools=tools,
+                messages=messages,
+                cwd=cwd,
+                session=session,
+                store=store,
+                memory=memory,
+                system_prompt=SYSTEM_PROMPT,
+                mcp_status=mcp.format_status(),
+                permissions=permissions,
+                todos=todos,
+                jobs=jobs,
+                usage=usage,
+            )
+            if local.output:
+                print(local.output)
+            if args.once:
+                return 0
+        else:
+            messages = run_user_turn(
+                model=model,
+                tools=tools,
+                messages=messages,
+                user_text=args.prompt,
+                cwd=cwd,
+                session=session,
+                store=store,
+                permissions=permissions,
+                todos=todos,
+                jobs=jobs,
+                system_prompt=SYSTEM_PROMPT,
+                memory=memory,
+                usage=usage,
+                **callbacks,
+            )
 
     if args.once:
         print(finish_session_memory(memory, messages=messages, session=session), file=sys.stderr)

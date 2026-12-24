@@ -71,7 +71,7 @@ def _run(input_data: dict, context) -> ToolResult:
     if isinstance(patched, ToolResult):
         return patched
     next_content, applied = patched
-    result = apply_file_change(context, input_data["path"], next_content)
+    result = apply_file_change(context, input_data["path"], next_content, tool="patch_file")
     if not result.ok:
         return result
     return ToolResult(

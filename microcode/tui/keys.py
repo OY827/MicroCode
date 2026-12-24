@@ -167,10 +167,12 @@ def _handle_pending(
             decision = "no"
         elif event.name == "a":
             decision = "always"
+        elif event.name == "s":
+            decision = "session"
     if isinstance(event, TextEvent) and not event.ctrl:
         lowered = event.text.lower()
-        if lowered in {"y", "n", "a"}:
-            decision = {"y": "yes", "n": "no", "a": "always"}[lowered]
+        if lowered in {"y", "n", "a", "s"}:
+            decision = {"y": "yes", "n": "no", "a": "always", "s": "session"}[lowered]
     if decision is not None and on_approval:
         on_approval(decision)
     return False

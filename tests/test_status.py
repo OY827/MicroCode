@@ -9,7 +9,8 @@ from microcode.types import AgentStep
 from microcode.model.usage import UsageLedger
 
 
-def test_status_lists_live_chat_facts(tmp_path: Path) -> None:
+def test_status_lists_live_chat_facts(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("MICROCODE_HOME", str(tmp_path / "user-home"))
     store = SessionStore(tmp_path)
     session = store.create(str(tmp_path), [{"role": "system", "content": "sys"}])
     memory = ProjectMemory(tmp_path)

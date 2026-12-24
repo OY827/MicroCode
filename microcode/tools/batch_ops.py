@@ -107,10 +107,10 @@ def _record_created(context, path: Path, *, is_dir: bool) -> None:
     context.checkpoint.record_target(context.cwd, path, existed=False, is_dir=is_dir)
 
 
-def _approve(context, title: str, preview: str, key: str) -> ToolResult | None:
+def _approve(context, title: str, preview: str, key: str, tool: str) -> ToolResult | None:
     if context.on_write_preview:
         context.on_write_preview(key, preview)
-    if not context.approve(f"{title}\n{preview}", kind="write", key=key):
+    if not context.approve(f"{title}\n{preview}", kind="write", key=key, tool=tool):
         return ToolResult(ok=False, output=context.reject_text(title.lower()))
     return None
 
@@ -139,7 +139,7 @@ def _run_copy(input_data: dict, context) -> ToolResult:
 
     kind = "directory" if src.is_dir() else "file"
     preview = f"copy {kind} {src_rel} -> {dst_rel}"
-    rejected = _approve(context, f"Copy {src_rel}?", preview, dst_rel)
+    rejected = _approve(context, f"Copy {src_rel}?", preview, dst_rel, "batch_copy")
     if rejected:
         return rejected
 
@@ -186,7 +186,7 @@ def _run_move(input_data: dict, context) -> ToolResult:
     dst_rel = _rel(context.cwd, dst)
     kind = "directory" if src.is_dir() else "file"
     preview = f"move {kind} {src_rel} -> {dst_rel}"
-    rejected = _approve(context, f"Move {src_rel}?", preview, dst_rel)
+    rejected = _approve(context, f"Move {src_rel}?", preview, dst_rel, "batch_move")
     if rejected:
         return rejected
 
@@ -216,7 +216,7 @@ def _run_delete(input_data: dict, context) -> ToolResult:
     rel = _rel(context.cwd, target)
     kind = "directory" if target.is_dir() else "file"
     preview = f"delete {kind} {rel}"
-    rejected = _approve(context, f"Delete {rel}?", preview, rel)
+    rejected = _approve(context, f"Delete {rel}?", preview, rel, "batch_delete")
     if rejected:
         return rejected
 

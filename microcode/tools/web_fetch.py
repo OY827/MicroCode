@@ -61,7 +61,7 @@ def _run(input_data: dict, context) -> ToolResult:
     if not allowed:
         return ToolResult(ok=False, output=reason)
 
-    if not context.approve(f"Fetch URL?\n{url}", kind="command", key=f"web_fetch {url}"):
+    if not context.approve(f"Fetch URL?\n{url}", kind="command", key=url, tool="web_fetch"):
         return ToolResult(ok=False, output=context.reject_text(f"fetch: {url}"))
 
     try:

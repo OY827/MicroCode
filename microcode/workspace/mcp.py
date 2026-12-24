@@ -348,6 +348,13 @@ def connect_mcp(cwd: str, servers: dict[str, dict[str, Any]] | None = None) -> M
     return bundle
 
 
+def mcp_argument_text(arguments: Any) -> str:
+    """Stable single-line text used to match MCP permission rules."""
+
+    payload = arguments if isinstance(arguments, dict) else {}
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
 def _wrap_tool(client: StdioMcpClient, server_name: str, descriptor: dict[str, Any]) -> ToolDefinition:
     remote_name = str(descriptor.get("name") or "tool")
     wrapped = f"mcp__{_safe_segment(server_name)}__{_safe_segment(remote_name)}"
@@ -355,9 +362,21 @@ def _wrap_tool(client: StdioMcpClient, server_name: str, descriptor: dict[str, A
     if not isinstance(schema, dict):
         schema = {"type": "object", "additionalProperties": True}
 
-    def _run(input_data: Any, context: Any, *, _client=client, _name=remote_name) -> ToolResult:
+    def _run(input_data: Any, context: Any, *, _client=client, _name=remote_name, _tool=wrapped) -> ToolResult:
+        payload = input_data if isinstance(input_data, dict) else {}
+        subject = mcp_argument_text(payload)
+        approve = getattr(context, "approve", None)
+        if callable(approve) and not approve(
+            f"Call MCP tool {_tool}?",
+            kind="command",
+            key=subject,
+            tool=_tool,
+        ):
+            reject = getattr(context, "reject_text", None)
+            message = reject(f"MCP tool {_tool}") if callable(reject) else f"User rejected MCP tool {_tool}"
+            return ToolResult(ok=False, output=message)
         try:
-            return _client.call_tool(_name, input_data, cancel=getattr(context, "cancel", None))
+            return _client.call_tool(_name, payload, cancel=getattr(context, "cancel", None))
         except TurnCancelled:
             raise
         except Exception as error:  # noqa: BLE001

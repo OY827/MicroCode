@@ -1,10 +1,30 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 from pathlib import Path
 
 CONTROL_TOKENS = {"|", "||", "&&", ";", "&", ">", "<", ">>"}
+_CONTROL_TOKEN_RE = re.compile(r"^(?:\|\|?|&&?|;|&|[<>].*)$")
+_DESTROY_RE = re.compile(
+    r"^(?:format|mkfs|fdisk|diskpart|dd|shutdown|reboot)\b",
+    re.IGNORECASE,
+)
+_RM_RE = re.compile(r"^rm\b", re.IGNORECASE)
+_WIN_DELETE_RE = re.compile(r"^(?:del|erase)\b", re.IGNORECASE)
+_WIN_RMDIR_RE = re.compile(r"^(?:rd|rmdir)\b", re.IGNORECASE)
+_CHMOD_RE = re.compile(r"^chmod\b", re.IGNORECASE)
+_GIT_RE = re.compile(r"^git\b", re.IGNORECASE)
+_GIT_RESET_HARD_RE = re.compile(r"\breset\b.*--hard\b|\b--hard\b.*\breset\b", re.IGNORECASE)
+_GIT_CLEAN_RE = re.compile(r"\bclean\b", re.IGNORECASE)
+_GIT_PUSH_RE = re.compile(r"\bpush\b", re.IGNORECASE)
+_GIT_FORCE_RE = re.compile(r"(?:^|\s)(?:--force|-f)(?:\s|$)", re.IGNORECASE)
+_POWERSHELL_RE = re.compile(r"^(?:powershell|pwsh)\b", re.IGNORECASE)
+_POWERSHELL_ENCODED_RE = re.compile(
+    r"(?:^|\s)(?:-enc|-encodedcommand|iex|invoke-expression)(?:\s|$)",
+    re.IGNORECASE,
+)
 
 
 def _strip_wrapping_quotes(token: str) -> str:
@@ -55,7 +75,7 @@ def refuse_command(command: str) -> str | None:
     if not tokens:
         return "Command is empty."
     for token in tokens:
-        if token in CONTROL_TOKENS or token.startswith(">") or token.startswith("<"):
+        if token in CONTROL_TOKENS or _CONTROL_TOKEN_RE.search(token):
             return (
                 "Refusing shell chaining or redirection. "
                 "Run one program at a time (no |, &&, ;, or >)."
@@ -70,28 +90,28 @@ def refuse_command(command: str) -> str | None:
 
 
 def _dangerous(program: str, args: list[str], lowered: list[str]) -> str | None:
-    if program in {"format", "mkfs", "fdisk", "diskpart", "dd", "shutdown", "reboot"}:
-        return f"{program} can destroy the machine or disk"
-    if program == "rm":
+    line = " ".join([program, *lowered])
+    destroy = _DESTROY_RE.search(line)
+    if destroy:
+        return f"{destroy.group(0).lower()} can destroy the machine or disk"
+    if _RM_RE.search(line):
         flags = _flags(args)
         if "r" in flags and "f" in flags:
             return "rm -rf"
-    if program in {"del", "erase"} and any(arg in {"/s", "/s/q", "/q/s"} for arg in lowered):
+    if _WIN_DELETE_RE.search(line) and any(arg in {"/s", "/s/q", "/q/s"} for arg in lowered):
         return "recursive Windows delete"
-    if program in {"rd", "rmdir"} and "/s" in lowered:
+    if _WIN_RMDIR_RE.search(line) and "/s" in lowered:
         return "recursive Windows rmdir"
-    if program == "chmod" and any(arg.endswith("777") for arg in lowered):
+    if _CHMOD_RE.search(line) and any(arg.endswith("777") for arg in lowered):
         return "chmod 777"
-    if program == "git":
-        if "reset" in lowered and "--hard" in lowered:
+    if _GIT_RE.search(line):
+        if _GIT_RESET_HARD_RE.search(line):
             return "git reset --hard"
-        if "clean" in lowered:
+        if _GIT_CLEAN_RE.search(line):
             return "git clean"
-        if "push" in lowered and any(arg in {"--force", "-f"} for arg in lowered):
+        if _GIT_PUSH_RE.search(line) and _GIT_FORCE_RE.search(line):
             return "git push --force"
-    if program in {"powershell", "pwsh"} and any(
-        arg in {"-enc", "-encodedcommand", "iex", "invoke-expression"} for arg in lowered
-    ):
+    if _POWERSHELL_RE.search(line) and _POWERSHELL_ENCODED_RE.search(line):
         return "PowerShell encoded or invoke-expression"
     return None
 

@@ -48,7 +48,7 @@ def _run(input_data: dict, context) -> ToolResult:
         next_content = content.replace(search, input_data["replace"])
     else:
         next_content = content.replace(search, input_data["replace"], 1)
-    return apply_file_change(context, input_data["path"], next_content)
+    return apply_file_change(context, input_data["path"], next_content, tool="edit_file")
 
 
 edit_file_tool = make_tool(

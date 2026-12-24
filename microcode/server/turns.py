@@ -206,6 +206,7 @@ async def _arun_turn(app, session: Session, text: str, turn: Turn) -> None:
     message_count = 0
     try:
         tools = create_default_tool_registry()
+        app.state.permissions.bind_session(session, SessionStore(app.state.cwd))
         local_count = await asyncio.to_thread(_run_local, app, session, text, turn, tools)
         if local_count is not None:
             message_count = local_count
@@ -449,6 +450,8 @@ def _approve_answer(decision: object) -> object:
         action = str(decision.get("decision", "")).strip().lower()
         if action in {"a", "always"}:
             return "a"
+        if action in {"s", "session"}:
+            return "s"
         if action in {"y", "yes", "allow"}:
             return "y"
         return "n"
@@ -472,6 +475,8 @@ def _revise(turn: Turn, path: str, proposed: str, preview: str):
     action = str(decision.get("decision", "")).strip().lower()
     if action in {"a", "always"}:
         return WriteDecision(allow=True, remember=True)
+    if action in {"s", "session"}:
+        return WriteDecision(allow=True, session=True)
     if action in {"y", "yes", "allow"}:
         return WriteDecision(allow=True)
     if action == "edit":

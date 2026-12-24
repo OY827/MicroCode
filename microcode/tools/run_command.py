@@ -48,7 +48,7 @@ def _run(input_data: dict, context) -> ToolResult:
         f"Run {kind} in {workdir} (timeout {input_data['timeout']}s):\n"
         f"{input_data['command']}"
     )
-    if not context.approve(summary, kind="command", key=input_data["command"]):
+    if not context.approve(summary, kind="command", key=input_data["command"], tool="run_command"):
         return ToolResult(ok=False, output=context.reject_text(f"command: {input_data['command']}"))
 
     if input_data["background"]:

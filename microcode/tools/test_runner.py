@@ -179,7 +179,7 @@ def _run(input_data: dict, context) -> ToolResult:
     framework = resolve_framework(input_data["framework"])
     command = build_test_command(framework, target, pattern=input_data["pattern"])
     summary = "Run tests:\n" + " ".join(command)
-    if not context.approve(summary, kind="command", key=" ".join(command)):
+    if not context.approve(summary, kind="command", key=" ".join(command), tool="test_runner"):
         return ToolResult(ok=False, output=context.reject_text("tests: " + " ".join(command)))
 
     try:
