@@ -5,6 +5,7 @@ from microcode.model.factory import model_lines
 from microcode.model.usage import UsageLedger, format_context_status
 from microcode.session.permissions import PermissionStore
 from microcode.session.store import Session
+from microcode.tools.registry import ToolRegistry
 from microcode.types import ChatMessage, ModelAdapter
 
 
@@ -17,6 +18,7 @@ def format_status(
     permissions: PermissionStore | None = None,
     model: ModelAdapter | None = None,
     usage: UsageLedger | None = None,
+    tools: ToolRegistry | None = None,
 ) -> str:
     """Plain snapshot of this chat. Local only."""
 
@@ -44,6 +46,7 @@ def format_status(
         f"can undo this turn: {undoable} file(s)",
         f"restore points: {restore_points}",
         f"can redo: {redoable} step(s)",
+        f"tools: {len(tools.list()) if tools is not None else 0}",
     ]
     if ledger is not None and ledger.calls:
         lines.append(ledger.status_line())

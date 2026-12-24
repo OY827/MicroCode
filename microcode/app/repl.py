@@ -33,72 +33,31 @@ from microcode.session.store import Session, SessionStore, format_replay, summar
 from microcode.memory.note import finish_session_memory
 from microcode.app.status import format_status
 from microcode.app.shortcuts import execute_tool_shortcut, parse_tool_shortcut
-from microcode.workspace.skills import discover_skills, format_skill_list
+from microcode.commands import (
+    UNKNOWN_COMMAND,
+    CommandType,
+    expand_prompt_command,
+    format_command_list,
+    format_help,
+    local_command_name,
+    parse_command,
+    resolve_command,
+    unknown_slash_command,
+)
+from microcode.session.switch import (
+    SESSION_DELETE_USAGE,
+    create_fresh_session,
+    format_session_candidates,
+    recent_sessions,
+    resolve_session_ref,
+)
+from microcode.workspace.skills import discover_skills, format_skill_list, load_skill
 from microcode.session.todos import TodoStore
 from microcode.tools.registry import ToolRegistry
 from microcode.agent.tape import format_tape, open_turn_tape, parse_tape_args, tape_path
 from microcode.types import ChatMessage, ModelAdapter
 from microcode.model.usage import UsageLedger
 
-HELP_TEXT = """Local commands:
-  /help      Show this help
-  /status    Snapshot of this chat: model, size, memory, undo
-  /replay [id]  Replay this chat, or a saved session id
-  /tape [n|path]  Last n lines of the turn tape, or where the jsonl file is
-  /fixture   Save this chat as an offline pytest replay
-  /model     Show the current model
-  /model <name>|mock|live  Switch model for the next turn
-  /cost      Tokens and estimated spend for this chat
-  /session   Show the current saved session
-  /sessions  List recent saved sessions
-  /memory    Show project memory
-  /memory add <note>  Append a project-memory note
-  /memory add user:|local: <note>  Write to user or local scope
-  /memory search <query>  Rank notes with BM25 + TF-IDF (+ MiniLM if installed)
-  /memory maintain        Apply working/short-term/long-term/archival rules
-  /skills    List local SKILL.md files
-  /mcp       Show configured MCP servers
-  /permissions           Show remembered allow rules
-  /permissions clear     Forget all allow rules
-  /permissions remove write <path>
-  /permissions remove command <cmd>
-  /todos     Show the in-memory task list
-  /jobs      Show background shell jobs
-  /readiness Local checkup: keys, address, backup key (no network)
-  /init      Scan the repo: how to test, what not to touch
-  /compact   Summarize older turns; fall back to local trim if summary is unavailable
-  /undo      Restore the last write group (files only)
-  /redo      Re-apply the last undo or rewind
-  /checkpoints              List rewind checkpoints
-  /rewind-preview [id]      Show which files a rewind would restore
-  /rewind [id]              Restore files from that checkpoint onward
-  /mode      Show this session's permission mode
-  /mode ask|yes|read        Prompt, auto-approve, or block writes and commands
-  /plan      Show this session's plan-only state
-  /plan on|off              Open or close plan-only
-  /plan approve|reject      Record a plan decision; writes stay blocked while plan-only is on
-  /ls [path]                List one folder (no model)
-  /tree [path][::depth]     Show a directory tree (no model)
-  /grep <pattern>[::path]   Search files (no model)
-  /read <path>              Read a file (no model)
-  /write <path>::<text>     Create or overwrite a file (no model)
-  /edit <path>::<old>::<new>  Replace one unique string (no model)
-  /patch <path>::<old>=><new>[::...]  Several replacements (no model)
-  /copy <src>::<dst>        Copy a file or folder (no model)
-  /move <src>::<dst>        Rename or move (no model)
-  /delete <path>[::recursive]  Delete a file or folder (no model)
-  /cmd <command>            Run a shell command (no model)
-  /git status|diff|log      Inspect git (no model)
-  /git add <path> [path...] Stage files (no model)
-  /git commit <message>     Commit staged files (no model)
-  /exit      Leave the session
-  /quit      Same as /exit
-  Ctrl+C     Stop the current turn; at the prompt, cancel the line
-
-TUI keys (full-screen session):
-  Enter send   Esc clear line   ↑/↓ history   PgUp/PgDn scroll
-  Tab complete slash command   Ctrl+C leave
-"""
 
 def _handle_replay(
     text: str,
@@ -128,17 +87,133 @@ MODE_USAGE = "Usage: /mode  |  /mode ask  |  /mode yes  |  /mode read"
 
 
 def _handle_plan_command(text: str, session: Session | None, store: SessionStore | None) -> str:
-    from microcode.session.plan import PLAN_USAGE, apply_plan_action, parse_plan_command
+    from microcode.session.plan import apply_plan_action, parse_plan_command
 
     if session is None:
         return "No active session."
     action = parse_plan_command(text)
-    if action == "help":
-        return PLAN_USAGE
     output = apply_plan_action(session, action)
     if store is not None:
         store.save(session)
     return output
+
+
+def _save_current_session(
+    session: Session | None,
+    store: SessionStore | None,
+    messages: list[ChatMessage],
+) -> None:
+    if session is None:
+        return
+    session.messages = list(messages)
+    if store is not None:
+        store.save(session)
+
+
+def _switch_result(session: Session, output: str) -> LocalCommandResult:
+    return LocalCommandResult(
+        handled=True,
+        output=output,
+        messages=list(session.messages),
+        session=session,
+    )
+
+
+def _handle_clear_command(
+    *,
+    session: Session | None,
+    store: SessionStore | None,
+    messages: list[ChatMessage],
+    cwd: str,
+    system_prompt: str | None,
+    model_name: str,
+) -> LocalCommandResult:
+    if store is None:
+        return LocalCommandResult(handled=True, output="No session store.")
+    _save_current_session(session, store, messages)
+    fresh = create_fresh_session(
+        store,
+        cwd=cwd,
+        messages=messages,
+        system_prompt=system_prompt,
+        model_name=model_name,
+    )
+    previous = session.id if session is not None else "(none)"
+    return _switch_result(fresh, f"session: {fresh.id}\nprevious: {previous}")
+
+
+def _handle_session_command(
+    text: str,
+    *,
+    session: Session | None,
+    store: SessionStore | None,
+    messages: list[ChatMessage],
+    cwd: str,
+    system_prompt: str | None,
+    model_name: str,
+) -> LocalCommandResult:
+    from microcode.session.store import summarize_session
+
+    if store is None:
+        return LocalCommandResult(handled=True, output="No session store.")
+    _name, args, _is_command = parse_command(text)
+    parts = args.split(None, 1)
+    if not parts:
+        if session is None:
+            return LocalCommandResult(handled=True, output="No active session.")
+        return LocalCommandResult(handled=True, output=summarize_session(session))
+    action = parts[0].lower()
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    if action == "list":
+        return LocalCommandResult(handled=True, output=format_session_candidates(recent_sessions(store)))
+    if action == "new":
+        return _handle_clear_command(
+            session=session,
+            store=store,
+            messages=messages,
+            cwd=cwd,
+            system_prompt=system_prompt,
+            model_name=model_name,
+        )
+    if action == "resume":
+        if not rest:
+            listing = format_session_candidates(recent_sessions(store))
+            return LocalCommandResult(
+                handled=True,
+                output=listing + "\nResume with /session resume <index|id>.",
+            )
+        target = resolve_session_ref(store, rest)
+        if target is None:
+            return LocalCommandResult(handled=True, output=f"Session not found: {rest}")
+        _save_current_session(session, store, messages)
+        store.save(target)
+        return _switch_result(target, f"session: resumed {target.id}")
+    if action == "delete":
+        if not rest:
+            return LocalCommandResult(handled=True, output=SESSION_DELETE_USAGE)
+        target = resolve_session_ref(store, rest)
+        if target is None:
+            return LocalCommandResult(handled=True, output=f"Session not found: {rest}")
+        deleting_current = session is not None and target.id == session.id
+        if not deleting_current:
+            _save_current_session(session, store, messages)
+        if not store.delete(target.id):
+            return LocalCommandResult(handled=True, output=f"Session not found: {rest}")
+        if not deleting_current:
+            return LocalCommandResult(handled=True, output=f"deleted: {target.id}")
+        fresh = create_fresh_session(
+            store,
+            cwd=cwd,
+            messages=messages,
+            system_prompt=system_prompt,
+            model_name=model_name,
+            avoid_id=target.id,
+        )
+        return _switch_result(fresh, f"deleted: {target.id}\nsession: {fresh.id}")
+    return LocalCommandResult(
+        handled=True,
+        output="Usage: /session  |  /session list  |  /session resume [index|id]  |  /session new  |  /session delete <index|id>",
+    )
 
 
 def _handle_permissions_command(text: str, permissions: PermissionStore | None) -> str:
@@ -176,63 +251,42 @@ def _handle_mode_command(text: str, session: Session | None, store: SessionStore
     return MODE_USAGE
 
 
-def handle_local_command(text: str) -> str | None:
-    """Return a local command name, or None if the line should go to the model."""
+def _handle_skills_command(text: str, cwd: str) -> str:
+    _name, args, _is_command = parse_command(text)
+    parts = args.split(None, 1)
+    if not parts:
+        return format_skill_list(discover_skills(cwd))
+    action = parts[0].lower()
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    if action == "info":
+        if not rest:
+            return "Usage: /skills info <name>"
+        skill = load_skill(cwd, rest)
+        if skill is None:
+            return f"Unknown skill: {rest}"
+        return "\n".join(
+            [
+                f"name: {skill.name}",
+                f"description: {skill.description}",
+                f"path: {skill.path}",
+            ]
+        )
+    if action == "reload":
+        from microcode.commands.catalog import command_load_warnings, reload_skill_commands
 
-    command = text.strip().lower()
-    if command in {"/exit", "/quit"}:
-        return "exit"
-    if command == "/help":
-        return "help"
-    if command == "/status":
-        return "status"
-    if command == "/replay" or command.startswith("/replay "):
-        return "replay"
-    if command == "/tape" or command.startswith("/tape "):
-        return "tape"
-    if command == "/fixture":
-        return "fixture"
-    if command == "/model" or command.startswith("/model "):
-        return "model"
-    if command == "/cost":
-        return "cost"
-    if command == "/session":
-        return "session"
-    if command == "/sessions":
-        return "sessions"
-    if command == "/undo":
-        return "undo"
-    if command == "/redo":
-        return "redo"
-    if command == "/mode" or command.startswith("/mode "):
-        return "mode"
-    if command == "/plan" or command.startswith("/plan "):
-        return "plan"
-    if command == "/checkpoints":
-        return "checkpoints"
-    if command == "/rewind-preview" or command.startswith("/rewind-preview "):
-        return "rewind-preview"
-    if command == "/rewind" or command.startswith("/rewind "):
-        return "rewind"
-    if command == "/compact":
-        return "compact"
-    if command == "/memory" or command.startswith("/memory "):
-        return "memory"
-    if command == "/skills":
-        return "skills"
-    if command == "/mcp":
-        return "mcp"
-    if command == "/permissions" or command.startswith("/permissions "):
-        return "permissions"
-    if command == "/todos":
-        return "todos"
-    if command == "/jobs":
-        return "jobs"
-    if command == "/readiness":
-        return "readiness"
-    if command == "/init":
-        return "init"
-    return None
+        skills = discover_skills(cwd)
+        reload_skill_commands(cwd)
+        lines = [f"Reloaded {len(skills)} skill(s).", format_skill_list(skills)]
+        warnings = [item for item in command_load_warnings() if "skill" in item.lower()]
+        lines.extend(warnings)
+        return "\n".join(lines)
+    return "Usage: /skills  |  /skills info <name>  |  /skills reload"
+
+
+def handle_local_command(text: str) -> str | None:
+    """Return a local command name, or None if the line should go to shortcuts or the model."""
+
+    return local_command_name(text)
 
 
 @dataclass
@@ -242,6 +296,9 @@ class LocalCommandResult:
     output: str = ""
     messages: list[ChatMessage] | None = None
     model: ModelAdapter | None = None
+    session: Session | None = None
+    prompt: str | None = None
+    expand_prompt: bool = True
 
 
 def apply_local_command(
@@ -263,9 +320,20 @@ def apply_local_command(
 ) -> LocalCommandResult:
     """Run a local slash command. `/compact` may call the current model to summarize."""
 
+    from microcode.commands.catalog import ensure_commands
+
+    ensure_commands(cwd)
+    command = resolve_command(text)
+    if command is not None and command.type == CommandType.PROMPT:
+        return LocalCommandResult(handled=False, prompt=text)
     local = handle_local_command(text)
     if local is None:
+        if unknown_slash_command(text) is not None:
+            return LocalCommandResult(handled=True, output=UNKNOWN_COMMAND)
         return LocalCommandResult(handled=False)
+    if command is not None:
+        _name, args, _is_command = parse_command(text)
+        text = command.slash_name + (f" {args}" if args else "")
     if permissions is not None and session is not None:
         permissions.bind_session(session, store)
     if local == "exit":
@@ -276,8 +344,26 @@ def apply_local_command(
     if ledger is None:
         ledger = UsageLedger.from_dict(session.usage if session is not None else None)
 
+    if local == "list":
+        from microcode.commands.catalog import with_file_command_warnings
+
+        return LocalCommandResult(
+            handled=True,
+            output=with_file_command_warnings(format_command_list()),
+        )
     if local == "help":
-        return LocalCommandResult(handled=True, output=HELP_TEXT)
+        from microcode.commands.catalog import with_file_command_warnings
+
+        _name, help_args, _is_command = parse_command(text)
+        return LocalCommandResult(
+            handled=True,
+            output=with_file_command_warnings(format_help(help_args)),
+        )
+    if local == "collapse":
+        return LocalCommandResult(
+            handled=True,
+            output="Collapse is available in the TUI and web view.",
+        )
     if local == "status":
         return LocalCommandResult(
             handled=True,
@@ -289,6 +375,7 @@ def apply_local_command(
                 permissions=permissions,
                 model=current_model,
                 usage=ledger,
+                tools=tools,
             ),
         )
     if local == "replay":
@@ -327,10 +414,25 @@ def apply_local_command(
             handled=True,
             output=ledger.format(model_name=model_label(current_model), messages=current),
         )
+    if local == "clear":
+        return _handle_clear_command(
+            session=session,
+            store=store,
+            messages=current,
+            cwd=cwd,
+            system_prompt=system_prompt,
+            model_name=model_label(current_model),
+        )
     if local == "session":
-        if session is None:
-            return LocalCommandResult(handled=True, output="No active session.")
-        return LocalCommandResult(handled=True, output=summarize_session(session))
+        return _handle_session_command(
+            text,
+            session=session,
+            store=store,
+            messages=current,
+            cwd=cwd,
+            system_prompt=system_prompt,
+            model_name=model_label(current_model),
+        )
     if local == "sessions":
         if store is None:
             return LocalCommandResult(handled=True, output="No session store.")
@@ -348,7 +450,23 @@ def apply_local_command(
     if local == "mode":
         return LocalCommandResult(handled=True, output=_handle_mode_command(text, session, store))
     if local == "plan":
+        from microcode.session.plan import parse_plan_command, plan_task_text
+
+        if parse_plan_command(text) == "task":
+            if session is None:
+                return LocalCommandResult(handled=True, output="No active session.")
+            session.plan_only = True
+            if store is not None:
+                store.save(session)
+            return LocalCommandResult(
+                handled=False,
+                output="plan-only: on",
+                prompt=plan_task_text(text),
+                expand_prompt=False,
+            )
         return LocalCommandResult(handled=True, output=_handle_plan_command(text, session, store))
+    if local == "do":
+        return LocalCommandResult(handled=True, output=_handle_plan_command("/plan off", session, store))
     if local == "checkpoints":
         if session is None:
             return LocalCommandResult(handled=True, output="No active session.")
@@ -418,7 +536,7 @@ def apply_local_command(
             ),
         )
     if local == "skills":
-        return LocalCommandResult(handled=True, output=format_skill_list(discover_skills(cwd)))
+        return LocalCommandResult(handled=True, output=_handle_skills_command(text, cwd))
     if local == "mcp":
         return LocalCommandResult(
             handled=True,
@@ -491,6 +609,7 @@ def run_user_turn(
     max_steps: int = 20,
     turn_id: str = "",
     cancel=None,
+    expand_prompt: bool = True,
 ) -> list[ChatMessage]:
     """Append one user message and run the agent loop on the shared history."""
 
@@ -506,6 +625,7 @@ def run_user_turn(
         memory=memory,
         turn_id=turn_id,
         tools=tools,
+        expand_prompt=expand_prompt,
     )
     next_messages = run_agent_turn(
         model=model,
@@ -575,6 +695,7 @@ async def arun_user_turn(
     max_steps: int = 20,
     turn_id: str = "",
     cancel=None,
+    expand_prompt: bool = True,
 ) -> list[ChatMessage]:
     """Async counterpart of run_user_turn for the web event loop."""
 
@@ -588,6 +709,7 @@ async def arun_user_turn(
         memory=memory,
         turn_id=turn_id,
         tools=tools,
+        expand_prompt=expand_prompt,
     )
     next_messages = await arun_agent_turn(
         model=model,
@@ -639,7 +761,10 @@ def _prepare_user_turn(
     memory: ProjectMemory | None,
     turn_id: str,
     tools: ToolRegistry | None = None,
+    expand_prompt: bool = True,
 ) -> tuple[list[ChatMessage], int, Any, WriteCheckpoint]:
+    if expand_prompt:
+        user_text = expand_prompt_command(user_text)
     next_messages = list(messages)
     if system_prompt is not None:
         next_messages = apply_system_message(
@@ -755,9 +880,15 @@ def run_repl(
                 jobs=jobs,
                 usage=ledger,
             )
+            if local.session is not None:
+                session = local.session
+                if permissions is not None:
+                    permissions.bind_session(session, store)
             if local.handled:
                 if local.messages is not None:
                     current = local.messages
+                elif local.session is not None:
+                    current = list(local.session.messages)
                 if local.model is not None:
                     current_model = local.model
                 if local.exit:
@@ -770,27 +901,33 @@ def run_repl(
                     break
                 _print_local(local.output)
                 continue
-
-            shortcut = parse_tool_shortcut(text)
-            if isinstance(shortcut, str):
-                print(shortcut, file=sys.stderr)
-                continue
-            if shortcut is not None:
-                result = execute_tool_shortcut(
-                    shortcut,
-                    tools=tools,
-                    cwd=cwd,
-                    on_write_preview=on_write_preview,
-                    on_approve=on_approve,
-                    on_revise_write=on_revise_write,
-                    session=session,
-                    store=store,
-                    permissions=permissions,
-                    jobs=jobs,
-                )
-                flag = "ok" if result.ok else "error"
-                print(f"{shortcut.tool_name} [{flag}]\n{result.output}", file=sys.stderr)
-                continue
+            if local.output:
+                _print_local(local.output)
+            expand_prompt = True
+            if local.prompt:
+                text = local.prompt
+                expand_prompt = local.expand_prompt
+            else:
+                shortcut = parse_tool_shortcut(text)
+                if isinstance(shortcut, str):
+                    print(shortcut, file=sys.stderr)
+                    continue
+                if shortcut is not None:
+                    result = execute_tool_shortcut(
+                        shortcut,
+                        tools=tools,
+                        cwd=cwd,
+                        on_write_preview=on_write_preview,
+                        on_approve=on_approve,
+                        on_revise_write=on_revise_write,
+                        session=session,
+                        store=store,
+                        permissions=permissions,
+                        jobs=jobs,
+                    )
+                    flag = "ok" if result.ok else "error"
+                    print(f"{shortcut.tool_name} [{flag}]\n{result.output}", file=sys.stderr)
+                    continue
 
             current = run_user_turn(
                 model=current_model,
@@ -817,6 +954,7 @@ def run_repl(
                 system_prompt=system_prompt,
                 memory=memory,
                 usage=ledger,
+                expand_prompt=expand_prompt,
             )
         return current
     finally:

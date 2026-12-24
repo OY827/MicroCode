@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from microcode.app.repl import run_user_turn
+from microcode.app.repl import apply_local_command, run_user_turn
 from microcode.session.store import SessionStore, summarize_session
 from microcode.tools.registry import ToolDefinition, ToolRegistry, ToolResult
 from microcode.types import AgentStep, ChatMessage
@@ -176,3 +176,80 @@ def test_plan_only_roundtrip_and_missing_keys_default_off(tmp_path: Path) -> Non
     assert restored.plan_only is False
     assert restored.plan_decision == ""
     assert restored.plan == {}
+
+
+def _local(text: str, tmp_path: Path, session, store, messages=None):
+    return apply_local_command(
+        text,
+        model=ScriptedModel([]),
+        tools=_echo_registry(),
+        messages=messages if messages is not None else session.messages,
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+        system_prompt="sys",
+    )
+
+
+def test_clear_starts_new_session_and_keeps_old_file(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    session = store.create(
+        str(tmp_path),
+        [{"role": "system", "content": "sys"}, {"role": "user", "content": "hello"}],
+    )
+    store.save(session)
+    result = _local("/clear", tmp_path, session, store)
+    assert result.handled is True
+    assert result.session is not None
+    assert result.session.id != session.id
+    assert store.path_for(session.id).is_file()
+    loaded_old = store.load(session.id)
+    assert any(message.get("content") == "hello" for message in loaded_old.messages)
+    loaded_new = store.load(result.session.id)
+    assert not any(message.get("role") == "user" for message in loaded_new.messages)
+
+
+def test_session_resume_lists_then_restores_by_index(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    first = store.create(
+        str(tmp_path),
+        [{"role": "system", "content": "sys"}, {"role": "user", "content": "first chat"}],
+    )
+    store.save(first)
+    second = store.create(
+        str(tmp_path),
+        [{"role": "system", "content": "sys"}, {"role": "user", "content": "second chat"}],
+    )
+    store.save(second)
+    listed = _local("/session resume", tmp_path, second, store)
+    assert listed.handled is True
+    assert first.id in listed.output
+    assert second.id in listed.output
+    index = next(
+        line.split(".", 1)[0]
+        for line in listed.output.splitlines()
+        if f"{first.id}  " in line
+    )
+    resumed = _local(f"/session resume {index}", tmp_path, second, store)
+    assert resumed.session is not None
+    assert resumed.session.id == first.id
+    assert resumed.messages == first.messages
+
+
+def test_session_delete_requires_target_and_replaces_current(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    session = store.create(
+        str(tmp_path),
+        [{"role": "system", "content": "sys"}, {"role": "user", "content": "keep me"}],
+    )
+    store.save(session)
+    missing = _local("/session delete", tmp_path, session, store)
+    assert "Usage: /session delete" in missing.output
+    assert store.path_for(session.id).is_file()
+    deleted = _local(f"/session delete {session.id}", tmp_path, session, store)
+    assert deleted.session is not None
+    assert deleted.session.id != session.id
+    assert not store.path_for(session.id).is_file()
+    assert store.path_for(deleted.session.id).is_file()
+    traversal = _local("/session delete ../secret", tmp_path, deleted.session, store)
+    assert "not found" in traversal.output.lower() or "Invalid" in traversal.output

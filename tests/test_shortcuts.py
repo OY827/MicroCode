@@ -2,6 +2,7 @@ import subprocess
 from pathlib import Path
 
 from microcode.app.repl import handle_local_command, run_repl
+from microcode.commands import CommandType, default_registry
 from microcode.session.store import SessionStore
 from microcode.app.shortcuts import parse_tool_shortcut
 from microcode.tools.registry import ToolContext
@@ -86,6 +87,8 @@ def test_parse_copy_move_delete_cmd() -> None:
 
 
 def test_shortcuts_are_not_session_commands() -> None:
+    assert default_registry().find("ls").type == CommandType.LOCAL
+    assert default_registry().find("read").type == CommandType.LOCAL
     assert handle_local_command("/ls") is None
     assert handle_local_command("/tree") is None
     assert handle_local_command("/grep foo") is None

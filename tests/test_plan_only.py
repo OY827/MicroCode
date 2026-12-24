@@ -293,3 +293,58 @@ def test_reject_and_missing_decision_keep_plan_only_on(tmp_path: Path) -> None:
     )
     assert target.read_text(encoding="utf-8") == "before\n"
     assert store.load(session.id).plan_only is True
+
+
+def test_plan_task_opens_plan_only_and_do_closes_it(tmp_path: Path) -> None:
+    store, session = _session(tmp_path)
+    shown = apply_local_command(
+        "/plan",
+        model=ScriptedModel([]),
+        tools=ToolRegistry([]),
+        messages=session.messages,
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+    )
+    assert shown.handled is True
+    assert "plan-only: off" in shown.output
+
+    tasked = apply_local_command(
+        "/plan 分析目录",
+        model=ScriptedModel([]),
+        tools=ToolRegistry([]),
+        messages=session.messages,
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+    )
+    assert tasked.handled is False
+    assert tasked.prompt == "分析目录"
+    assert tasked.expand_prompt is False
+    assert store.load(session.id).plan_only is True
+
+    model = ScriptedModel([AgentStep(type="assistant", content="planned")])
+    messages = run_user_turn(
+        model=model,
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        user_text=tasked.prompt or "",
+        cwd=str(tmp_path),
+        session=store.load(session.id),
+        store=store,
+        expand_prompt=tasked.expand_prompt,
+    )
+    assert model.calls == 1
+    assert any(message.get("content") == "分析目录" for message in messages)
+
+    closed = apply_local_command(
+        "/do",
+        model=ScriptedModel([]),
+        tools=ToolRegistry([]),
+        messages=messages,
+        cwd=str(tmp_path),
+        session=store.load(session.id),
+        store=store,
+    )
+    assert closed.handled is True
+    assert store.load(session.id).plan_only is False

@@ -59,14 +59,19 @@ def apply_plan_action(session, action: str) -> str:
 
 
 def parse_plan_command(text: str) -> str:
-    """Return show, on, off, approve, reject, or help."""
+    """Return show, on, off, approve, reject, or task."""
 
-    rest = text.strip()[len("/plan") :].strip().lower()
+    rest = text.strip()[len("/plan") :].strip()
+    lowered = rest.lower()
     if not rest:
         return "show"
-    if rest in {"on", "off", "approve", "reject"}:
-        return rest
-    return "help"
+    if lowered in {"on", "off", "approve", "reject"}:
+        return lowered
+    return "task"
+
+
+def plan_task_text(text: str) -> str:
+    return text.strip()[len("/plan") :].strip()
 
 
 def plan_target(call: ToolCall) -> str:

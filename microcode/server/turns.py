@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from microcode.app.main import SYSTEM_PROMPT
 from microcode.app.repl import apply_local_command, arun_user_turn, handle_local_command
 from microcode.app.shortcuts import execute_tool_shortcut, parse_tool_shortcut
+from microcode.commands import unknown_slash_command as resolve_unknown_slash
 from microcode.model.mock import MockModelAdapter
 from microcode.model.usage import UsageLedger
 from microcode.session.store import Session, SessionStore
@@ -58,6 +59,9 @@ class Turn:
     # so that summary stays visible after the message list is refreshed.
     keep_events: bool = False
     stop_reason: str = ""
+    prompt_text: str = ""
+    expand_prompt: bool = True
+    next_session_id: str = ""
     cancel_token: object = None
     loop: asyncio.AbstractEventLoop | None = None
     waiters: list[asyncio.Event] = field(default_factory=list)
@@ -191,17 +195,7 @@ def start_turn(app, session: Session, text: str) -> Turn | None:
 def unknown_slash_command(text: str) -> str | None:
     """Command name when a slash line matches neither local commands nor shortcuts."""
 
-    stripped = text.strip()
-    if not stripped.startswith("/"):
-        return None
-    name = stripped.split(None, 1)[0].lower()
-    if name == "/collapse":
-        return None
-    if handle_local_command(stripped) is not None:
-        return None
-    if parse_tool_shortcut(stripped) is not None:
-        return None
-    return name
+    return resolve_unknown_slash(text)
 
 
 async def _arun_turn(app, session: Session, text: str, turn: Turn) -> None:
@@ -216,7 +210,14 @@ async def _arun_turn(app, session: Session, text: str, turn: Turn) -> None:
         if local_count is not None:
             message_count = local_count
         else:
-            message_count = await _arun_model_turn(app, session, text, turn, tools)
+            message_count = await _arun_model_turn(
+                app,
+                session,
+                turn.prompt_text or text,
+                turn,
+                tools,
+                expand_prompt=turn.expand_prompt,
+            )
     except Exception as error:  # noqa: BLE001
         turn.emit("error", {"error": type(error).__name__})
     except BaseException as error:
@@ -238,13 +239,16 @@ async def _arun_turn(app, session: Session, text: str, turn: Turn) -> None:
                 "reload": turn.reload_messages,
                 "keep_events": turn.keep_events,
                 "stop_reason": turn.stop_reason,
+                "session_id": turn.next_session_id or session.id,
             },
         )
         turn.finished.set()
         turn._notify()
 
 
-async def _arun_model_turn(app, session: Session, text: str, turn: Turn, tools) -> int:
+async def _arun_model_turn(
+    app, session: Session, text: str, turn: Turn, tools, *, expand_prompt: bool = True
+) -> int:
     model = _model_for(app, tools, session)
     ledger = UsageLedger.from_dict(session.usage)
     messages = await arun_user_turn(
@@ -253,6 +257,7 @@ async def _arun_model_turn(app, session: Session, text: str, turn: Turn, tools) 
         messages=list(session.messages),
         user_text=text,
         cwd=app.state.cwd,
+        expand_prompt=expand_prompt,
         on_tool_start=lambda name, tool_input: turn.emit(
             "tool_start",
             {"name": name, "input": tool_input},
@@ -325,16 +330,27 @@ def _run_local(app, session: Session, text: str, turn: Turn, tools) -> int | Non
         jobs=app.state.jobs,
         usage=UsageLedger.from_dict(session.usage),
     )
+    if local.session is not None:
+        turn.next_session_id = local.session.id
+        turn.reload_messages = True
     if local.handled:
         # /model <name> returns a switched adapter; keep it for later turns.
         if local.model is not None:
             app.state.model_overrides[session.id] = local.model
-        turn.reload_messages = local.messages is not None
+        turn.reload_messages = local.messages is not None or local.session is not None
         # Summary tokens for history-mutating locals are not persisted.
-        turn.keep_events = local.messages is not None and bool(local.output)
+        turn.keep_events = (local.messages is not None or local.session is not None) and bool(local.output)
         if local.output:
             turn.emit("token", {"text": clip_text(local.output)})
-        return len(session.messages)
+        target = local.session.messages if local.session is not None else session.messages
+        return len(target)
+    if local.prompt:
+        turn.prompt_text = local.prompt
+        turn.expand_prompt = local.expand_prompt
+        if local.output:
+            turn.emit("token", {"text": clip_text(local.output)})
+            turn.keep_events = True
+        return None
     shortcut = parse_tool_shortcut(stripped)
     if isinstance(shortcut, str):
         turn.reload_messages = False

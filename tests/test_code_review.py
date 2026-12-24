@@ -108,5 +108,5 @@ def test_code_review_missing_path(tmp_path: Path) -> None:
 
 def test_mock_review() -> None:
     step = MockModelAdapter().next([{"role": "user", "content": "/review src"}])
-    assert step.calls[0]["toolName"] == "code_review"
-    assert step.calls[0]["input"] == {"path": "src"}
+    assert step.type == "tool_calls"
+    assert step.calls[0]["toolName"] != "code_review"

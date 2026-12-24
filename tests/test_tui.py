@@ -91,8 +91,11 @@ def test_render_permission_prompt_lists_choices() -> None:
 def test_matching_slash_commands_filters_prefix() -> None:
     names = [command.name for command in matching_slash_commands("/he")]
     assert "/help" in names
+    alias_names = [command.name for command in matching_slash_commands("/h")]
+    assert alias_names == ["/help"]
     assert matching_slash_commands("/help extra") == []
     assert matching_slash_commands("help") == []
+    assert len(matching_slash_commands("/")) <= 8
 
 
 def test_handle_event_types_and_submits_help() -> None:
@@ -344,6 +347,75 @@ def test_submit_line_plan_toggles_session(tmp_path) -> None:
     assert submit_line(ctx, state, "/plan", lambda: None) is False
     assert submit_line(ctx, state, "/plan off", lambda: None) is False
     assert store.load(session.id).plan_only is False
+
+
+def _wait_until_idle(state: ScreenState) -> None:
+    import time
+
+    deadline = time.time() + 5
+    while state.is_busy and time.time() < deadline:
+        time.sleep(0.05)
+    assert state.is_busy is False
+
+
+def test_tui_prompt_and_plan_task_match_constructed_user_text(tmp_path) -> None:
+    from microcode.commands.catalog import bind_commands
+    from microcode.session.store import SessionStore
+    from microcode.tools import create_default_tool_registry
+    from microcode.types import AgentStep
+
+    command_dir = tmp_path / ".microcode" / "commands"
+    command_dir.mkdir(parents=True)
+    (command_dir / "scan.md").write_text("/ls\n", encoding="utf-8")
+    (command_dir / "wrap.md").write_text("/review extra\n", encoding="utf-8")
+    bind_commands(str(tmp_path))
+
+    class RecordingModel:
+        def __init__(self) -> None:
+            self.seen: list[str] = []
+
+        def next(self, messages, on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+            for message in reversed(messages):
+                if message.get("role") == "user":
+                    self.seen.append(str(message.get("content") or ""))
+                    break
+            return AgentStep(type="assistant", content="ok")
+
+    def run_line(text: str) -> tuple[RecordingModel, object]:
+        store = SessionStore(tmp_path)
+        session = store.create(str(tmp_path), [{"role": "system", "content": "sys"}])
+        store.save(session)
+        model = RecordingModel()
+        ctx = TuiContext(
+            model=model,
+            tools=create_default_tool_registry(),
+            messages=session.messages,
+            cwd=str(tmp_path),
+            session=session,
+            store=store,
+        )
+        state = ScreenState()
+        assert submit_line(ctx, state, text, lambda: None) is False
+        _wait_until_idle(state)
+        return model, store.load(session.id)
+
+    scan_model, scan_session = run_line("/scan")
+    assert scan_model.seen[0] == "/ls"
+    assert any(message.get("content") == "/ls" for message in scan_session.messages)
+
+    wrap_model, wrap_session = run_line("/wrap")
+    assert wrap_model.seen[0] == "/review extra"
+    assert any(message.get("content") == "/review extra" for message in wrap_session.messages)
+
+    plan_model, plan_session = run_line("/plan /ls")
+    assert plan_model.seen[0] == "/ls"
+    assert plan_session.plan_only is True
+    assert any(message.get("content") == "/ls" for message in plan_session.messages)
+
+    review_model, review_session = run_line("/plan /review extra")
+    assert review_model.seen[0] == "/review extra"
+    assert review_session.plan_only is True
+    assert any(message.get("content") == "/review extra" for message in review_session.messages)
 
 
 def test_submit_line_exit() -> None:

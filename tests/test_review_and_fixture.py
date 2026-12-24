@@ -1,7 +1,8 @@
 import importlib.util
 
 from microcode.model.mock import MockModelAdapter
-from microcode.app.repl import apply_local_command
+from microcode.app.repl import apply_local_command, run_user_turn
+from microcode.commands.review import build_review_prompt, expand_prompt_command
 from microcode.session.store import SessionStore
 from microcode.tools.registry import ToolContext, ToolRegistry, WriteDecision
 from microcode.tools import create_default_tool_registry
@@ -115,3 +116,57 @@ def test_fixture_groups_calls_from_tape_and_replays(tmp_path) -> None:
     spec.loader.exec_module(module)
     assert len(module.TURNS[0]["steps"][0]["calls"]) == 2
     module.test_replay_session()
+
+
+def test_review_prompt_is_stored_and_sent_to_model(tmp_path) -> None:
+    store = SessionStore(tmp_path)
+    session = store.create(str(tmp_path), [{"role": "system", "content": "sys"}])
+    store.save(session)
+    prepared = apply_local_command(
+        "/review 注意并发",
+        model=MockModelAdapter(),
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+    )
+    assert prepared.handled is False
+    prompt = prepared.prompt or ""
+    assert prompt == "/review 注意并发"
+    expanded = expand_prompt_command(prompt)
+    assert "logic" in expanded
+    assert "security" in expanded
+    assert "performance" in expanded
+    assert "style" in expanded
+    assert "注意并发" in expanded
+    assert expanded == build_review_prompt("注意并发")
+
+    class CountingModel(MockModelAdapter):
+        def __init__(self) -> None:
+            self.calls = 0
+            self.seen = ""
+
+        def next(self, messages, on_text_delta=None, on_thinking_delta=None):
+            self.calls += 1
+            self.seen = str(messages[-1].get("content") or "")
+            return super().next(messages, on_text_delta=on_text_delta, on_thinking_delta=on_thinking_delta)
+
+    model = CountingModel()
+    messages = run_user_turn(
+        model=model,
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        user_text="/review 注意并发",
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+    )
+    assert model.calls >= 1
+    user_messages = [message for message in messages if message.get("role") == "user"]
+    assert user_messages
+    stored = str(user_messages[-1].get("content") or "")
+    assert "logic" in stored
+    assert "注意并发" in stored
+    loaded = store.load(session.id)
+    assert any("注意并发" in str(message.get("content") or "") for message in loaded.messages)

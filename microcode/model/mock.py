@@ -245,14 +245,6 @@ class MockModelAdapter:
                 ],
             )
 
-        if user_text == "/review" or user_text.startswith("/review "):
-            path = user_text[len("/review") :].strip()
-            tool_input: dict = {"path": path} if path else {}
-            return AgentStep(
-                type="tool_calls",
-                calls=[{"id": "mock-1", "toolName": "code_review", "input": tool_input}],
-            )
-
         if user_text == "/test" or user_text.startswith("/test "):
             path = user_text[len("/test") :].strip()
             tool_input: dict = {"path": path} if path else {}

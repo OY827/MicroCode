@@ -5,6 +5,7 @@ from microcode.model.mock import MockModelAdapter
 from microcode.session.permissions import PermissionStore
 from microcode.session.store import SessionStore
 from microcode.app.status import format_status
+from microcode.tools.registry import ToolDefinition, ToolRegistry, ToolResult
 from microcode.types import AgentStep
 from microcode.model.usage import UsageLedger
 
@@ -44,6 +45,7 @@ def test_status_lists_live_chat_facts(tmp_path: Path, monkeypatch) -> None:
     assert "1 write path(s)" in text
     assert "permission mode: ask" in text
     assert "can redo: 0 step(s)" in text
+    assert "tools: 0" in text
     assert "usage:" not in text
     usage = UsageLedger()
     usage.record(
@@ -62,3 +64,30 @@ def test_status_lists_live_chat_facts(tmp_path: Path, monkeypatch) -> None:
         usage=usage,
     )
     assert "usage:" in with_usage
+
+
+def test_status_includes_available_tool_count(tmp_path: Path) -> None:
+    tools = ToolRegistry(
+        [
+            ToolDefinition(
+                name="echo",
+                description="echo",
+                input_schema={"type": "object"},
+                validator=lambda value: value,
+                run=lambda input_data, _context: ToolResult(ok=True, output=input_data["text"]),
+            ),
+            ToolDefinition(
+                name="ping",
+                description="ping",
+                input_schema={"type": "object"},
+                validator=lambda value: value,
+                run=lambda _input_data, _context: ToolResult(ok=True, output="pong"),
+            ),
+        ]
+    )
+    text = format_status(
+        cwd=str(tmp_path),
+        messages=[{"role": "system", "content": "sys"}],
+        tools=tools,
+    )
+    assert "tools: 2" in text

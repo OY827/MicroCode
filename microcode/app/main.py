@@ -15,6 +15,7 @@ from microcode.model.factory import apply_model_switch, create_model_adapter, mo
 from microcode.session.permissions import PermissionStore
 from microcode.agent.prompt import build_system_prompt
 from microcode.app.repl import apply_local_command, handle_local_command, run_repl, run_user_turn
+from microcode.commands import unknown_slash_command
 from microcode.session.store import SessionStore
 from microcode.memory.note import finish_session_memory
 from microcode.workspace.skills import discover_skills
@@ -212,6 +213,11 @@ def main(argv: list[str] | None = None) -> int:
             print(report.format(), end="")
         return report.exit_code(args.fail_on)
     cwd = str(Path(args.cwd).resolve())
+    from microcode.commands.catalog import bind_commands, file_command_warnings
+
+    bind_commands(cwd)
+    for warning in file_command_warnings():
+        print(warning, file=sys.stderr)
     tools = create_default_tool_registry()
     mcp = connect_mcp(cwd)
     attach_mcp_tools(tools, mcp)
@@ -339,7 +345,10 @@ def _run_session(
     use_tui = should_use_tui(once=args.once, force=force_tui)
 
     if args.prompt and not use_tui:
-        if handle_local_command(args.prompt):
+        prompt_text = args.prompt
+        send_to_model = True
+        expand_prompt = True
+        if handle_local_command(args.prompt) or unknown_slash_command(args.prompt):
             local = apply_local_command(
                 args.prompt,
                 model=model,
@@ -356,16 +365,26 @@ def _run_session(
                 jobs=jobs,
                 usage=usage,
             )
+            if local.session is not None:
+                session = local.session
+                messages = list(local.messages or session.messages)
+                if permissions is not None:
+                    permissions.bind_session(session, store)
             if local.output:
                 print(local.output)
-            if args.once:
-                return 0
-        else:
+            if local.handled:
+                send_to_model = False
+                if args.once:
+                    return 0
+            elif local.prompt:
+                prompt_text = local.prompt
+                expand_prompt = local.expand_prompt
+        if send_to_model:
             messages = run_user_turn(
                 model=model,
                 tools=tools,
                 messages=messages,
-                user_text=args.prompt,
+                user_text=prompt_text,
                 cwd=cwd,
                 session=session,
                 store=store,
@@ -375,6 +394,7 @@ def _run_session(
                 system_prompt=SYSTEM_PROMPT,
                 memory=memory,
                 usage=usage,
+                expand_prompt=expand_prompt,
                 **callbacks,
             )
 

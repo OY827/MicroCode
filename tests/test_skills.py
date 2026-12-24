@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from microcode.agent.prompt import build_system_prompt
-from microcode.app.repl import run_repl
+from microcode.app.repl import apply_local_command, run_repl
 from microcode.workspace.skills import discover_skills, format_skill_catalog, load_skill
 from microcode.tools.registry import ToolContext
 from microcode.tools import create_default_tool_registry
@@ -87,3 +87,48 @@ def test_repl_skills_command(tmp_path: Path) -> None:
         cwd=str(tmp_path),
         read_line=lambda: next(lines) + "\n",
     )
+
+
+def test_skills_info_and_reload(tmp_path: Path) -> None:
+    path = _write_skill(tmp_path, "pytest", "# Pytest\n\nRun tests with pytest -q.\n")
+    tools = create_default_tool_registry()
+    listed = apply_local_command(
+        "/skills",
+        model=ScriptedModel([]),
+        tools=tools,
+        messages=[{"role": "system", "content": "sys"}],
+        cwd=str(tmp_path),
+    )
+    assert "pytest" in listed.output
+
+    missing = apply_local_command(
+        "/skills info",
+        model=ScriptedModel([]),
+        tools=tools,
+        messages=[{"role": "system", "content": "sys"}],
+        cwd=str(tmp_path),
+    )
+    assert missing.output == "Usage: /skills info <name>"
+
+    info = apply_local_command(
+        "/skills info pytest",
+        model=ScriptedModel([]),
+        tools=tools,
+        messages=[{"role": "system", "content": "sys"}],
+        cwd=str(tmp_path),
+    )
+    assert "name: pytest" in info.output
+    assert "pytest -q" in info.output
+    assert str(path) in info.output
+
+    _write_skill(tmp_path, "commit", "# Commit\n\nWrite conventional commits.\n")
+    reloaded = apply_local_command(
+        "/skills reload",
+        model=ScriptedModel([]),
+        tools=tools,
+        messages=[{"role": "system", "content": "sys"}],
+        cwd=str(tmp_path),
+    )
+    assert "Reloaded 2 skill(s)." in reloaded.output
+    assert "commit" in reloaded.output
+    assert "pytest" in reloaded.output

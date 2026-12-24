@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from microcode.agent.loop import INTERRUPTED_MESSAGE
-from microcode.app.repl import handle_local_command, run_repl, run_user_turn
+from microcode.app.repl import apply_local_command, handle_local_command, run_repl, run_user_turn
 from microcode.session.store import SessionStore
 from microcode.tools.registry import ToolDefinition, ToolRegistry, ToolResult
 from microcode.types import AgentStep, ChatMessage, TokenUsage
@@ -80,6 +80,44 @@ def test_handle_local_exit_and_help() -> None:
     assert handle_local_command("/readiness") == "readiness"
     assert handle_local_command("/init") == "init"
     assert handle_local_command("list files") is None
+    assert handle_local_command("/review") is None
+    assert handle_local_command("/clear") == "clear"
+    assert handle_local_command("/do") == "do"
+
+
+def test_help_and_status_local_output(tmp_path: Path) -> None:
+    tools = _echo_registry()
+    help_list = apply_local_command(
+        "/help",
+        model=ScriptedModel([]),
+        tools=tools,
+        messages=[{"role": "system", "content": "sys"}],
+        cwd=str(tmp_path),
+    )
+    assert help_list.handled is True
+    assert "/status" in help_list.output
+    assert "/compact" in help_list.output
+
+    help_status = apply_local_command(
+        "/help status",
+        model=ScriptedModel([]),
+        tools=tools,
+        messages=[{"role": "system", "content": "sys"}],
+        cwd=str(tmp_path),
+    )
+    assert "/status" in help_status.output
+    assert "/s" in help_status.output
+    assert "Snapshot of this chat" in help_status.output
+    assert "usage:" in help_status.output
+
+    status = apply_local_command(
+        "/status",
+        model=ScriptedModel([]),
+        tools=tools,
+        messages=[{"role": "system", "content": "sys"}],
+        cwd=str(tmp_path),
+    )
+    assert "tools: 1" in status.output
 
 
 def test_cli_sync_entry_emits_command_output_before_summary(tmp_path: Path) -> None:
@@ -326,11 +364,145 @@ def test_repl_replay_cost_and_model_switch(tmp_path: Path, capsys) -> None:
     assert loaded.usage["calls"] == 1
 
 
+class RecordingModel:
+    def __init__(self) -> None:
+        self.calls = 0
+        self.seen: list[str] = []
+
+    def next(self, messages: list[ChatMessage], on_text_delta=None) -> AgentStep:
+        self.calls += 1
+        for message in reversed(messages):
+            if message.get("role") == "user":
+                self.seen.append(str(message.get("content") or ""))
+                break
+        return AgentStep(type="assistant", content="ok")
+
+
+def _write_project_command(root: Path, name: str, body: str) -> None:
+    path = root / ".microcode" / "commands" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+
+
+def test_repl_prompt_command_sends_constructed_text_not_shortcut(tmp_path: Path) -> None:
+    from microcode.tools import create_default_tool_registry
+
+    _write_project_command(tmp_path, "scan.md", "/ls\n")
+    store = SessionStore(tmp_path)
+    session = store.create(str(tmp_path), [{"role": "system", "content": "sys"}])
+    store.save(session)
+    model = RecordingModel()
+    lines = iter(["/scan", "/exit"])
+
+    run_repl(
+        model=model,
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+        read_line=lambda: next(lines) + "\n",
+        on_assistant_message=lambda _text: None,
+    )
+
+    assert model.calls >= 1
+    assert model.seen[0] == "/ls"
+    loaded = store.load(session.id)
+    assert any(message.get("role") == "user" and message.get("content") == "/ls" for message in loaded.messages)
+
+
+def test_repl_plan_task_that_looks_like_shortcut_goes_to_model(tmp_path: Path) -> None:
+    from microcode.tools import create_default_tool_registry
+
+    store = SessionStore(tmp_path)
+    session = store.create(str(tmp_path), [{"role": "system", "content": "sys"}])
+    store.save(session)
+    model = RecordingModel()
+    lines = iter(["/plan /ls", "/exit"])
+
+    run_repl(
+        model=model,
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+        read_line=lambda: next(lines) + "\n",
+        on_assistant_message=lambda _text: None,
+    )
+
+    assert model.calls >= 1
+    assert model.seen[0] == "/ls"
+    loaded = store.load(session.id)
+    assert loaded.plan_only is True
+    assert any(message.get("role") == "user" and message.get("content") == "/ls" for message in loaded.messages)
+
+
+def test_repl_prompt_command_expands_only_once(tmp_path: Path) -> None:
+    from microcode.tools import create_default_tool_registry
+
+    _write_project_command(tmp_path, "wrap.md", "/review extra\n")
+    store = SessionStore(tmp_path)
+    session = store.create(str(tmp_path), [{"role": "system", "content": "sys"}])
+    store.save(session)
+    model = RecordingModel()
+    lines = iter(["/wrap", "/exit"])
+
+    run_repl(
+        model=model,
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+        read_line=lambda: next(lines) + "\n",
+        on_assistant_message=lambda _text: None,
+    )
+
+    assert model.calls >= 1
+    assert model.seen[0] == "/review extra"
+    loaded = store.load(session.id)
+    assert any(
+        message.get("role") == "user" and message.get("content") == "/review extra"
+        for message in loaded.messages
+    )
+
+
+def test_repl_plan_task_keeps_prompt_command_text(tmp_path: Path) -> None:
+    from microcode.tools import create_default_tool_registry
+
+    store = SessionStore(tmp_path)
+    session = store.create(str(tmp_path), [{"role": "system", "content": "sys"}])
+    store.save(session)
+    model = RecordingModel()
+    lines = iter(["/plan /review extra", "/exit"])
+
+    run_repl(
+        model=model,
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+        read_line=lambda: next(lines) + "\n",
+        on_assistant_message=lambda _text: None,
+    )
+
+    assert model.calls >= 1
+    assert model.seen[0] == "/review extra"
+    loaded = store.load(session.id)
+    assert loaded.plan_only is True
+    assert any(
+        message.get("role") == "user" and message.get("content") == "/review extra"
+        for message in loaded.messages
+    )
+
+
 def test_repl_plan_command_views_and_toggles(tmp_path: Path, capsys) -> None:
     store = SessionStore(tmp_path)
     session = store.create(str(tmp_path), [{"role": "system", "content": "sys"}])
     store.save(session)
-    lines = iter(["/plan", "/plan on", "/plan", "/plan off", "/plan weird", "/exit"])
+    lines = iter(["/plan", "/plan on", "/plan", "/plan off", "/exit"])
     run_repl(
         model=ScriptedModel([]),
         tools=_echo_registry(),
@@ -344,5 +516,4 @@ def test_repl_plan_command_views_and_toggles(tmp_path: Path, capsys) -> None:
     err = capsys.readouterr().err
     assert "plan-only: off" in err
     assert "plan-only: on" in err
-    assert "Usage: /plan" in err
     assert store.load(session.id).plan_only is False

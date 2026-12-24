@@ -22,7 +22,7 @@ from microcode.session.jobs import JobStore
 from microcode.session.permissions import PermissionStore
 from microcode.session.store import SessionStore
 from microcode.session.todos import TodoStore
-from microcode.tui.commands import SLASH_COMMANDS
+from microcode.commands import default_registry
 from microcode.workspace.mcp import connect_mcp, load_mcp_servers
 
 
@@ -105,6 +105,9 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
     """App bound to one workspace. A turn calls the model only after POST /turns."""
 
     root = str(Path(cwd).resolve())
+    from microcode.commands.catalog import bind_commands
+
+    bind_commands(root)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -185,10 +188,18 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
     def commands() -> dict:
         """The browser fetches this instead of shipping its own command table."""
 
+        from microcode.commands.catalog import ensure_commands
+
+        registry = ensure_commands(root)
         return {
             "commands": [
-                {"name": command.name, "hint": command.hint, "usage": command.usage}
-                for command in SLASH_COMMANDS
+                {
+                    "name": command.slash_name,
+                    "hint": command.description,
+                    "usage": command.usage,
+                    "aliases": [f"/{alias}" for alias in command.aliases],
+                }
+                for command in registry.list_commands()
             ]
         }
 
@@ -286,7 +297,10 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
             return JSONResponse(status_code=400, content={"error": "text is required"})
         unknown = unknown_slash_command(text)
         if unknown is not None:
-            return JSONResponse(status_code=400, content={"error": f"Unknown command: {unknown}"})
+            return JSONResponse(
+                status_code=400,
+                content={"error": f"Unknown command: {unknown}. Type /help."},
+            )
         session = await asyncio.to_thread(open_session, SessionStore(root), session_id)
         if session is None:
             return JSONResponse(

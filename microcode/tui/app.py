@@ -303,6 +303,9 @@ def submit_line(ctx: TuiContext, state: ScreenState, text: str, rerender: Callab
         state.push("assistant", f"Collapsed {collapsed} tool-output block(s).")
         return False
 
+    turn_text = stripped
+    prompt_ready = False
+    expand_prompt = True
     if local_name is not None:
         result = apply_local_command(
             stripped,
@@ -320,23 +323,47 @@ def submit_line(ctx: TuiContext, state: ScreenState, text: str, rerender: Callab
             jobs=ctx.jobs,
             usage=ctx.usage,
         )
-        if result.messages is not None:
+        if result.session is not None:
+            ctx.session = result.session
+            ctx.messages = list(result.messages or result.session.messages)
+            state.transcript = transcript_from_messages(ctx.messages)
+            state.next_entry_id = len(state.transcript) + 1
+            if ctx.permissions is not None:
+                ctx.permissions.bind_session(ctx.session, ctx.store)
+        elif result.messages is not None:
             ctx.messages = result.messages
         if result.model is not None:
             ctx.model = result.model
         if result.output:
             state.push("assistant", result.output.rstrip("\n"))
-        return False
+        if result.handled:
+            return False
+        if result.prompt:
+            turn_text = result.prompt
+            prompt_ready = True
+            expand_prompt = result.expand_prompt
 
-    shortcut = parse_tool_shortcut(stripped)
-    if isinstance(shortcut, str):
-        state.push("assistant", shortcut)
-        return False
-    if shortcut is not None:
-        _start_worker(ctx, state, rerender, lambda: _run_shortcut(ctx, state, shortcut, rerender))
-        return False
+    if not prompt_ready:
+        shortcut = parse_tool_shortcut(stripped)
+        if isinstance(shortcut, str):
+            state.push("assistant", shortcut)
+            return False
+        if shortcut is not None:
+            _start_worker(ctx, state, rerender, lambda: _run_shortcut(ctx, state, shortcut, rerender))
+            return False
 
-    _start_worker(ctx, state, rerender, lambda: _run_turn(ctx, state, stripped, rerender))
+        from microcode.commands import UNKNOWN_COMMAND, unknown_slash_command
+
+        if unknown_slash_command(stripped) is not None:
+            state.push("assistant", UNKNOWN_COMMAND)
+            return False
+
+    _start_worker(
+        ctx,
+        state,
+        rerender,
+        lambda: _run_turn(ctx, state, turn_text, rerender, expand_prompt=expand_prompt),
+    )
     return False
 
 
@@ -580,7 +607,14 @@ def _run_shortcut(ctx: TuiContext, state: ScreenState, shortcut, rerender: Calla
         entry.collapsed_summary = ("ok" if result.ok else "error") + ": " + result.output[:60]
 
 
-def _run_turn(ctx: TuiContext, state: ScreenState, text: str, rerender: Callable[[], None]) -> None:
+def _run_turn(
+    ctx: TuiContext,
+    state: ScreenState,
+    text: str,
+    rerender: Callable[[], None],
+    *,
+    expand_prompt: bool = True,
+) -> None:
     from microcode.agent.cancel import TurnCancel
 
     token = TurnCancel()
@@ -601,6 +635,7 @@ def _run_turn(ctx: TuiContext, state: ScreenState, text: str, rerender: Callable
         system_prompt=ctx.system_prompt,
         memory=ctx.memory,
         usage=ctx.usage,
+        expand_prompt=expand_prompt,
         on_approve=on_approve,
         on_revise_write=on_revise,
         on_ask_user=on_ask,
@@ -615,6 +650,9 @@ def run_tui(
     ctx: TuiContext,
     initial_prompt: str | None = None,
 ) -> list[ChatMessage]:
+    from microcode.commands.catalog import bind_commands, file_command_warnings
+
+    bind_commands(ctx.cwd)
     state = ScreenState()
     restored = transcript_from_messages(ctx.messages)
     if restored:
@@ -622,6 +660,8 @@ def run_tui(
         state.next_entry_id = restored[-1].id + 1
     else:
         state.push("progress", "Interactive session. Type /help or a task. Ctrl+C leaves.")
+    for warning in file_command_warnings():
+        state.push("progress", warning)
 
     def draw() -> None:
         render_screen(ctx, state)

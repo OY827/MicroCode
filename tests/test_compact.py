@@ -10,7 +10,8 @@ from microcode.agent.compact import (
     context_chars,
 )
 from microcode.agent.prompt import build_system_prompt
-from microcode.app.repl import run_repl, run_user_turn
+from microcode.app.repl import apply_local_command, run_repl, run_user_turn
+from microcode.model.usage import estimate_context_tokens
 from microcode.session.store import SessionStore, summarize_session
 from microcode.tools.registry import ToolDefinition, ToolRegistry, ToolResult
 from microcode.types import AgentStep, ChatMessage
@@ -212,6 +213,28 @@ def test_force_still_trims_old_user_text_as_local_fallback() -> None:
     assert "START" in stub
     assert "ENDMARK" in stub
     assert messages[-1]["content"] == "now"
+
+
+def test_slash_compact_still_runs_below_5000_tokens(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("MICROCODE_CONTEXT_WINDOW", raising=False)
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "again"},
+    ]
+    assert estimate_context_tokens(messages) < 5000
+    result = apply_local_command(
+        "/compact",
+        model=ScriptedModel([]),
+        tools=_echo_registry(),
+        messages=messages,
+        cwd=str(tmp_path),
+    )
+    assert result.handled is True
+    assert result.messages is not None
+    assert result.output
+    assert "skip" not in result.output.lower()
 
 
 def test_repl_compact_command_persists(tmp_path: Path) -> None:

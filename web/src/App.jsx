@@ -408,6 +408,11 @@ export default function App() {
   }, [loadSessions, refreshTree])
 
   useEffect(() => {
+    if (!input.startsWith('/') || input.includes(' ')) return
+    api.commands().then((data) => setCommands(data.commands || [])).catch(() => {})
+  }, [input])
+
+  useEffect(() => {
     if (bottomRef.current) bottomRef.current.scrollIntoView({ behavior: 'smooth' })
   }, [messages, events])
 
@@ -439,7 +444,11 @@ export default function App() {
           refreshTree()
           const open = editorStateRef.current
           if (open && open.content === open.saved) reloadCleanEditor(open.path)
-          if (data.reload === false) {
+          const nextId = data.session_id && data.session_id !== sid ? data.session_id : sid
+          if (nextId !== sid) {
+            openSession(nextId)
+            loadSessions()
+          } else if (data.reload === false) {
             // Pure slash output lives only in the event log.
           } else if (data.keep_events) {
             // /compact and friends mutate history AND emit a summary token
@@ -467,7 +476,7 @@ export default function App() {
         setRunning(false)
       }
     },
-    [applyPlanState, closeEvents, loadChanges, loadSession, loadSessions, refreshTree, reloadCleanEditor]
+    [applyPlanState, closeEvents, loadChanges, loadSession, loadSessions, openSession, refreshTree, reloadCleanEditor]
   )
 
   // Open a session and re-attach to a turn that is still waiting or running,
@@ -677,11 +686,19 @@ export default function App() {
 
   // Slash-command completion, driven by the server's command table.
   const slashQuery = input.startsWith('/') && !input.includes(' ') ? input.toLowerCase() : null
-  const completions = slashQuery ? commands.filter((c) => c.name.startsWith(slashQuery)) : []
+  const completions = slashQuery
+    ? commands
+        .filter((c) => {
+          const aliases = Array.isArray(c.aliases) ? c.aliases : []
+          return c.name.startsWith(slashQuery) || aliases.some((alias) => String(alias).toLowerCase().startsWith(slashQuery))
+        })
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .slice(0, 8)
+    : []
   const showCompletions = completions.length > 0 && !completions.some((c) => c.name === slashQuery)
 
   const complete = (command) => {
-    setInput(command.usage)
+    setInput(command.usage && command.usage.endsWith(' ') ? `${command.name} ` : command.name)
     setCompIndex(0)
   }
 

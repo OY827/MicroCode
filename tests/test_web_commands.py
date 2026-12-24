@@ -98,6 +98,27 @@ def test_commands_endpoint_matches_slash_commands(tmp_path, monkeypatch: pytest.
     commands = response.json()["commands"]
     assert {item["name"] for item in commands} == {command.name for command in SLASH_COMMANDS}
     assert all(item["hint"] and item["usage"] for item in commands)
+    help_command = next(item for item in commands if item["name"] == "/help")
+    assert "/h" in help_command["aliases"]
+    assert "/?" in help_command["aliases"]
+
+
+def test_commands_endpoint_lists_file_and_skill_commands(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    command_dir = tmp_path / ".microcode" / "commands"
+    command_dir.mkdir(parents=True)
+    (command_dir / "hello.md").write_text("Say hello to $ARGUMENTS\n", encoding="utf-8")
+    skill_dir = tmp_path / ".microcode" / "skills" / "pytest"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("# Pytest\n\nRun tests with pytest -q.\n", encoding="utf-8")
+    client = _live_client(create_app(str(tmp_path), mock=True))
+
+    response = client.get("/api/commands")
+    names = {item["name"] for item in response.json()["commands"]}
+    assert "/hello" in names
+    assert "/pytest" in names
+    help_command = next(item for item in response.json()["commands"] if item["name"] == "/help")
+    assert "/h" in help_command["aliases"]
 
 
 def test_status_readiness_compact_run_without_model(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -145,6 +166,7 @@ def test_unknown_slash_returns_400_with_command_name(tmp_path, monkeypatch: pyte
 
     assert rejected.status_code == 400
     assert "/nosuchthing" in rejected.text
+    assert "/help" in rejected.text
 
 
 def test_shortcut_ls_runs_without_model(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -392,3 +414,56 @@ def test_changes_list_counts_lines_and_hand_edit_updates_them(tmp_path, monkeypa
     )
     assert escaped.status_code == 400
     assert not (tmp_path.parent / "escape.txt").exists()
+
+
+def _last_user_message(client: TestClient, session_id: str) -> str:
+    messages = client.get(f"/api/sessions/{session_id}").json().get("messages") or []
+    users = [str(message.get("content") or "") for message in messages if message.get("role") == "user"]
+    assert users
+    return users[-1]
+
+
+def test_web_prompt_and_plan_task_store_constructed_user_text(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _block_network(monkeypatch)
+    command_dir = tmp_path / ".microcode" / "commands"
+    command_dir.mkdir(parents=True)
+    (command_dir / "scan.md").write_text("/ls\n", encoding="utf-8")
+    (command_dir / "wrap.md").write_text("/review extra\n", encoding="utf-8")
+    client = _live_client(create_app(str(tmp_path), mock=True))
+
+    scan_id = _open_session(client)
+    _run_text(client, scan_id, "/scan")
+    assert _last_user_message(client, scan_id) == "/ls"
+
+    wrap_id = _open_session(client)
+    _run_text(client, wrap_id, "/wrap")
+    assert _last_user_message(client, wrap_id) == "/review extra"
+
+    plan_id = _open_session(client)
+    _run_text(client, plan_id, "/plan /ls")
+    assert _last_user_message(client, plan_id) == "/ls"
+    assert client.get(f"/api/sessions/{plan_id}").json()["plan_only"] is True
+
+    review_id = _open_session(client)
+    _run_text(client, review_id, "/plan /review extra")
+    assert _last_user_message(client, review_id) == "/review extra"
+    assert client.get(f"/api/sessions/{review_id}").json()["plan_only"] is True
+
+
+def test_web_clear_switches_to_new_session(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    _forbid_model(monkeypatch)
+    client = _live_client(create_app(str(tmp_path), mock=True))
+    session_id = _open_session(client)
+    events = _run_text(client, session_id, "/clear")
+    done = events[-1]
+    assert done["event"] == "done"
+    next_id = done["data"]["session_id"]
+    assert next_id != session_id
+    old = client.get(f"/api/sessions/{session_id}")
+    assert old.status_code == 200
+    fresh = client.get(f"/api/sessions/{next_id}")
+    assert fresh.status_code == 200
+    assert not any(message.get("role") == "user" for message in fresh.json().get("messages") or [])

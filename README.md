@@ -72,7 +72,11 @@ microcode --readiness
 | `--resume [id]` | 恢复最近一次会话，或指定会话 id |
 | `--readiness` | 只检查本地配置，不调用模型 |
 
-会话里输入 `/help` 查看斜杠命令。工作区状态写在 `.microcode/` 下，这个目录已被 git 忽略。
+会话里输入 `/help` 查看斜杠命令，`/help <cmd>` 查看单个命令的名称、别名、说明和用法。工作区状态写在 `.microcode/` 下，这个目录已被 git 忽略。
+
+文件命令放在项目 `.microcode/commands/`，或用户目录 `$MICROCODE_HOME/commands/`（未设置时用 `~/.microcode/commands/`）。Markdown 会注册成 `PROMPT` 命令；`git/log.md` 对应 `/git:log`。项目级同名命令覆盖用户级。
+
+`.microcode/skills/<name>/SKILL.md` 会在启动和 `/skills reload` 时注册成 `/<name>`，类型同样是 `PROMPT`。`load_skill` 工具仍然可用。
 
 ### 本地网页（可选）
 
