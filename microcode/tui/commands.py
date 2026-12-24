@@ -28,7 +28,7 @@ SLASH_COMMANDS: tuple[SlashCommand, ...] = (
     SlashCommand("/jobs", "Show background shell jobs", "/jobs"),
     SlashCommand("/readiness", "Local checkup, no network", "/readiness"),
     SlashCommand("/init", "Scan the repo for how to test", "/init"),
-    SlashCommand("/compact", "Shrink older tool results", "/compact"),
+    SlashCommand("/compact", "Summarize older turns", "/compact"),
     SlashCommand("/undo", "Restore the last write group", "/undo"),
     SlashCommand("/redo", "Re-apply the last undo or rewind", "/redo"),
     SlashCommand("/checkpoints", "List rewind checkpoints", "/checkpoints"),

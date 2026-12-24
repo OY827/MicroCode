@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from microcode.agent.compact import compact_limit, context_chars
 from microcode.types import AgentStep, ChatMessage, TokenUsage
 
 CHARS_PER_TOKEN = 4
@@ -81,8 +80,14 @@ def read_anthropic_stream_usage(event: dict) -> tuple[int | None, int | None]:
     return None, None
 
 
+def _context_chars(messages: list[ChatMessage]) -> int:
+    from microcode.context.manager import context_chars
+
+    return context_chars(messages)
+
+
 def estimate_tokens(messages: list[ChatMessage], step: AgentStep) -> TokenUsage:
-    incoming = context_chars(messages)
+    incoming = _context_chars(messages)
     outgoing = len(step.content or "")
     for call in step.calls:
         outgoing += len(str(call.get("toolName") or "")) + len(str(call.get("input") or ""))
@@ -110,6 +115,76 @@ def estimate_usd(model_name: str, input_tokens: int, output_tokens: int) -> floa
 
 
 @dataclass
+class TokenAnchor:
+    """Last real API input_tokens, plus how many messages that request covered."""
+
+    last_input_tokens: int = 0
+    anchor_count: int = 0
+
+    def clear(self) -> None:
+        self.last_input_tokens = 0
+        self.anchor_count = 0
+
+    def record(self, input_tokens: int, message_count: int) -> None:
+        self.last_input_tokens = max(0, int(input_tokens))
+        self.anchor_count = max(0, int(message_count))
+
+    @property
+    def active(self) -> bool:
+        return self.last_input_tokens > 0 and self.anchor_count > 0
+
+
+def estimate_context_tokens(
+    messages: list[ChatMessage],
+    anchor: TokenAnchor | None = None,
+) -> int:
+    """Anchor plus increment when a real input_tokens exists; otherwise chars/4."""
+
+    if anchor is not None and anchor.active:
+        extra = messages[anchor.anchor_count :] if anchor.anchor_count <= len(messages) else []
+        added = _context_chars(extra) // CHARS_PER_TOKEN if extra else 0
+        return anchor.last_input_tokens + added
+    chars = _context_chars(messages)
+    return chars // CHARS_PER_TOKEN if chars else 0
+
+
+def context_status_snapshot(
+    messages: list[ChatMessage],
+    usage: UsageLedger | None = None,
+) -> dict[str, int]:
+    """Shared status numbers: chars, token estimate, window, and auto line."""
+
+    from microcode.model.config import auto_compact_threshold, context_window
+
+    window = context_window()
+    tokens = (
+        usage.estimate_context_tokens(messages)
+        if usage is not None
+        else estimate_context_tokens(messages)
+    )
+    return {
+        "chars": _context_chars(messages),
+        "tokens": tokens,
+        "window": window,
+        "auto_compact": auto_compact_threshold(window),
+    }
+
+
+def format_context_status(
+    messages: list[ChatMessage],
+    usage: UsageLedger | None = None,
+) -> list[str]:
+    snapshot = context_status_snapshot(messages, usage)
+    return [
+        f"conversation: {snapshot['chars']} characters",
+        (
+            f"tokens: {snapshot['tokens']} / {snapshot['window']} "
+            f"(auto compact at {snapshot['auto_compact']})"
+        ),
+    ]
+
+
+@dataclass
 class UsageLedger:
     """Running tally for this chat. Survives /exit via the session file."""
 
@@ -119,6 +194,8 @@ class UsageLedger:
     estimated_calls: int = 0
     last_model: str = ""
     by_model: dict[str, dict[str, int]] = field(default_factory=dict)
+    anchor: TokenAnchor = field(default_factory=TokenAnchor)
+    compact_failures: int = 0
 
     def record(
         self,
@@ -131,6 +208,8 @@ class UsageLedger:
         if usage is not None and (usage.input_tokens or usage.output_tokens):
             inp, out = usage.input_tokens, usage.output_tokens
             estimated = False
+            if usage.input_tokens:
+                self.anchor.record(usage.input_tokens, len(messages))
         else:
             guessed = estimate_tokens(messages, step)
             inp, out = guessed.input_tokens, guessed.output_tokens
@@ -151,6 +230,12 @@ class UsageLedger:
         if estimated:
             bucket["estimated_calls"] += 1
 
+    def clear_anchor(self) -> None:
+        self.anchor.clear()
+
+    def estimate_context_tokens(self, messages: list[ChatMessage]) -> int:
+        return estimate_context_tokens(messages, self.anchor)
+
     def to_dict(self) -> dict:
         return {
             "calls": self.calls,
@@ -159,6 +244,7 @@ class UsageLedger:
             "estimated_calls": self.estimated_calls,
             "last_model": self.last_model,
             "by_model": dict(self.by_model),
+            "compact_failures": self.compact_failures,
         }
 
     @classmethod
@@ -182,6 +268,7 @@ class UsageLedger:
             estimated_calls=_as_int(raw.get("estimated_calls")),
             last_model=str(raw.get("last_model") or ""),
             by_model=cleaned,
+            compact_failures=_as_int(raw.get("compact_failures")),
         )
 
     def format(self, *, model_name: str = "", messages: list[ChatMessage] | None = None) -> str:
@@ -194,7 +281,7 @@ class UsageLedger:
             f"output tokens: {self.output_tokens}",
         ]
         if messages is not None:
-            lines.append(f"conversation: {context_chars(messages)} / {compact_limit()} characters")
+            lines.extend(format_context_status(messages, self))
         if used_model == "mock" or price_label == "mock":
             lines.append("estimated cost: $0.0000 (offline mock, not a real bill)")
         elif price_label == "default":

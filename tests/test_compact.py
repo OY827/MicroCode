@@ -1,11 +1,10 @@
-import os
-import time
 from pathlib import Path
 
 from microcode.agent.compact import (
     COMPACT_HINT,
     COMPACT_PREFIX,
     RESULTS_DIR,
+    SINGLE_RESULT_CHAR_LIMIT,
     cleanup_tool_results,
     compact_messages,
     context_chars,
@@ -65,11 +64,11 @@ def _history_with_old_tool_result(blob: str) -> list[ChatMessage]:
     ]
 
 
-def test_compact_shrinks_old_tool_result_keeps_system_and_recent() -> None:
-    blob = "HEADMARK" + ("x" * 2000) + "TAILMARK"
+def test_layer1_spills_single_result_over_limit(tmp_path: Path) -> None:
+    blob = "HEADMARK" + ("x" * SINGLE_RESULT_CHAR_LIMIT) + "TAILMARK"
     messages, report = compact_messages(
         _history_with_old_tool_result(blob),
-        max_chars=500,
+        cwd=str(tmp_path),
     )
     assert report.compacted >= 1
     assert report.after < report.before
@@ -77,39 +76,40 @@ def test_compact_shrinks_old_tool_result_keeps_system_and_recent() -> None:
     assert messages[-1]["content"] == "new task"
     stub = str(messages[3]["content"])
     assert stub.startswith(COMPACT_PREFIX)
-    assert "2000 chars" in stub or f"{len(blob)} chars" in stub
+    assert f"{len(blob)} chars" in stub
     assert "HEADMARK" in stub
     assert "TAILMARK" in stub
-    assert stub != blob
+    assert "saved .microcode/tool-results/1.txt" in stub
+    saved = tmp_path / RESULTS_DIR / "1.txt"
+    assert saved.read_text(encoding="utf-8") == blob
 
 
-def test_under_threshold_is_noop() -> None:
+def test_under_single_limit_is_noop() -> None:
     messages = _history_with_old_tool_result("tiny")
-    compacted, report = compact_messages(messages, max_chars=80_000)
+    compacted, report = compact_messages(messages)
     assert report.compacted == 0
     assert compacted[3]["content"] == "tiny"
 
 
-def test_force_compacts_even_under_threshold() -> None:
+def test_char_threshold_80000_no_longer_triggers() -> None:
     blob = "y" * 2000
     compacted, report = compact_messages(
         _history_with_old_tool_result(blob),
-        max_chars=80_000,
-        force=True,
+        max_chars=500,
     )
-    assert report.compacted >= 1
-    assert str(compacted[3]["content"]).startswith(COMPACT_PREFIX)
+    assert report.compacted == 0
+    assert compacted[3]["content"] == blob
 
 
 def test_already_compacted_is_not_double_wrapped() -> None:
-    messages = _history_with_old_tool_result("z" * 2000)
-    once, _ = compact_messages(messages, force=True)
-    twice, report = compact_messages(once, force=True)
+    blob = "z" * (SINGLE_RESULT_CHAR_LIMIT + 10)
+    once, _ = compact_messages(_history_with_old_tool_result(blob))
+    twice, report = compact_messages(once)
     assert report.compacted == 0
     assert twice[3]["content"] == once[3]["content"]
 
 
-def test_recent_tool_result_is_kept() -> None:
+def test_recent_small_tool_result_is_kept() -> None:
     blob = "w" * 2000
     messages = [
         {"role": "system", "content": "sys"},
@@ -139,8 +139,7 @@ def test_large_tool_call_input_is_compacted() -> None:
                 "input": payload,
             },
             {"role": "user", "content": "next"},
-        ],
-        force=True,
+        ]
     )
     assert report.compacted == 1
     compacted_input = messages[2]["input"]
@@ -150,13 +149,13 @@ def test_large_tool_call_input_is_compacted() -> None:
 
 
 def test_run_user_turn_compacts_before_model_sees_history(tmp_path: Path) -> None:
-    blob = "q" * 2000
+    blob = "q" * (SINGLE_RESULT_CHAR_LIMIT + 20)
     history = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "old"},
         {
             "role": "tool_result",
-            "toolUseId": "1",
+            "toolUseId": "spill-1",
             "toolName": "read_file",
             "content": blob,
         },
@@ -177,26 +176,26 @@ def test_run_user_turn_compacts_before_model_sees_history(tmp_path: Path) -> Non
     old_result = next(message for message in seen if message.get("role") == "tool_result")
     assert str(old_result["content"]).startswith(COMPACT_PREFIX)
     assert reports and "compacted" in reports[0]
+    assert (tmp_path / RESULTS_DIR / "spill-1.txt").is_file()
 
 
 def test_tool_result_is_spilled_to_disk(tmp_path: Path) -> None:
-    blob = "HEADMARK" + ("body " * 400) + "TAILMARK"
+    blob = "HEADMARK" + ("body " * 12_000) + "TAILMARK"
+    assert len(blob) > SINGLE_RESULT_CHAR_LIMIT
     messages, report = compact_messages(
         _history_with_old_tool_result(blob),
-        max_chars=500,
         cwd=str(tmp_path),
     )
     stub = str(messages[3]["content"])
     assert report.spilled == 1
-    assert "saved .microcode/tool-results/" in stub
-    saved = list((tmp_path / RESULTS_DIR).glob("*.txt"))
-    assert len(saved) == 1
-    assert saved[0].read_text(encoding="utf-8") == blob
+    assert "saved .microcode/tool-results/1.txt" in stub
+    saved = tmp_path / RESULTS_DIR / "1.txt"
+    assert saved.read_text(encoding="utf-8") == blob
     assert "HEADMARK" in stub
     assert "TAILMARK" in stub
 
 
-def test_old_user_text_keeps_head_and_tail() -> None:
+def test_force_still_trims_old_user_text_as_local_fallback() -> None:
     old = "START" + ("m" * 800) + "ENDMARK"
     messages, report = compact_messages(
         [
@@ -205,7 +204,6 @@ def test_old_user_text_keeps_head_and_tail() -> None:
             {"role": "assistant", "content": "ok"},
             {"role": "user", "content": "now"},
         ],
-        max_chars=100,
         force=True,
     )
     assert report.compacted >= 1
@@ -217,7 +215,7 @@ def test_old_user_text_keeps_head_and_tail() -> None:
 
 
 def test_repl_compact_command_persists(tmp_path: Path) -> None:
-    blob = "n" * 2000
+    blob = "n" * (SINGLE_RESULT_CHAR_LIMIT + 5)
     store = SessionStore(tmp_path)
     session = store.create(str(tmp_path), _history_with_old_tool_result(blob))
     store.save(session)
@@ -235,15 +233,14 @@ def test_repl_compact_command_persists(tmp_path: Path) -> None:
 
     stub = str(messages[3]["content"])
     assert stub.startswith(COMPACT_PREFIX)
-    assert "saved .microcode/tool-results/" in stub
+    assert "saved .microcode/tool-results/1.txt" in stub
     loaded = store.load(session.id)
     assert str(loaded.messages[3]["content"]).startswith(COMPACT_PREFIX)
     assert loaded.checkpoint == []
     assert "chars:" in summarize_session(loaded)
-    assert context_chars(loaded.messages) < 2000 + 100
-    spilled = list((tmp_path / RESULTS_DIR).glob("*.txt"))
-    assert len(spilled) == 1
-    assert spilled[0].read_text(encoding="utf-8") == blob
+    assert context_chars(loaded.messages) < len(blob)
+    spilled = tmp_path / RESULTS_DIR / "1.txt"
+    assert spilled.read_text(encoding="utf-8") == blob
 
 
 def test_system_prompt_tells_model_to_reread_compacted_files(tmp_path: Path) -> None:
@@ -253,33 +250,33 @@ def test_system_prompt_tells_model_to_reread_compacted_files(tmp_path: Path) -> 
     assert ".microcode/tool-results" in prompt
 
 
-def test_cleanup_drops_old_and_excess_tool_results(tmp_path: Path) -> None:
+def test_cleanup_keeps_referenced_spills(tmp_path: Path) -> None:
     folder = tmp_path / RESULTS_DIR
     folder.mkdir(parents=True)
-    old = folder / "old.txt"
-    extra = folder / "extra.txt"
-    keep = folder / "keep.txt"
-    old.write_text("old", encoding="utf-8")
-    extra.write_text("extra", encoding="utf-8")
-    keep.write_text("keep", encoding="utf-8")
-    now = time.time()
-    os.utime(old, (now - 10 * 86400, now - 10 * 86400))
-    os.utime(extra, (now - 100, now - 100))
-    os.utime(keep, (now, now))
-    removed = cleanup_tool_results(str(tmp_path), keep_days=7, keep_latest=1)
-    assert removed == 2
-    assert keep.is_file()
-    assert not old.exists()
-    assert not extra.exists()
+    referenced = folder / "keep.txt"
+    stale = folder / "stale.txt"
+    referenced.write_text("keep", encoding="utf-8")
+    stale.write_text("stale", encoding="utf-8")
+    messages = [
+        {"role": "system", "content": "sys"},
+        {
+            "role": "tool_result",
+            "toolUseId": "keep",
+            "toolName": "read_file",
+            "content": "[compacted] read_file (4 chars): saved .microcode/tool-results/keep.txt | keep",
+        },
+    ]
+    removed = cleanup_tool_results(str(tmp_path), messages=messages)
+    assert removed == 1
+    assert referenced.is_file()
+    assert not stale.exists()
 
 
-def test_compact_messages_cleans_old_spills(tmp_path: Path) -> None:
+def test_compact_messages_cleans_unreferenced_spills(tmp_path: Path) -> None:
     folder = tmp_path / RESULTS_DIR
     folder.mkdir(parents=True)
     stale = folder / "stale.txt"
     stale.write_text("stale", encoding="utf-8")
-    old_time = time.time() - 10 * 86400
-    os.utime(stale, (old_time, old_time))
     _, report = compact_messages(
         [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
         cwd=str(tmp_path),

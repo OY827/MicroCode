@@ -124,6 +124,12 @@ class SessionStore:
         (self.root / LATEST_NAME).write_text(session.id + "\n", encoding="utf-8")
         return target
 
+    def save_snapshot(self, session: Session, messages: list[ChatMessage]) -> Path:
+        """Overwrite the messages snapshot after compact. Resume reads this JSON."""
+
+        session.messages = list(messages)
+        return self.save(session)
+
     def load(self, session_id: str | None = None) -> Session:
         resolved = (session_id or "").strip() or self.latest_id()
         if not resolved:

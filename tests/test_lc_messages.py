@@ -172,6 +172,42 @@ def test_ai_message_keeps_thinking_and_drops_stream_fields() -> None:
     assert step.calls[0]["toolName"] == "list_files"
 
 
+def test_consecutive_plain_user_messages_are_merged() -> None:
+    converted = to_langchain_messages(
+        [
+            {"role": "user", "content": "summary of earlier work"},
+            {"role": "user", "content": "continue"},
+            {"role": "assistant", "content": "ok"},
+        ]
+    )
+    assert len(converted) == 2
+    assert isinstance(converted[0], HumanMessage)
+    assert converted[0].content == "summary of earlier work\ncontinue"
+    assert converted[1].content == "ok"
+
+
+def test_tool_result_is_not_merged_into_user_text() -> None:
+    converted = to_langchain_messages(
+        [
+            {"role": "user", "content": "read it"},
+            {
+                "role": "tool_result",
+                "toolUseId": "1",
+                "toolName": "read_file",
+                "content": "print(1)",
+                "isError": False,
+            },
+            {"role": "user", "content": "continue"},
+        ]
+    )
+    assert isinstance(converted[0], HumanMessage)
+    assert converted[0].content == "read it"
+    assert isinstance(converted[1], ToolMessage)
+    assert converted[1].content == "print(1)"
+    assert isinstance(converted[2], HumanMessage)
+    assert converted[2].content == "continue"
+
+
 def test_error_tool_result_marks_status() -> None:
     converted = to_langchain_messages(
         [

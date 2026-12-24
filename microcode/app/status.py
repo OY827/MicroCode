@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from microcode.agent.compact import compact_limit, context_chars
 from microcode.memory.store import ProjectMemory
 from microcode.model.factory import model_lines
+from microcode.model.usage import UsageLedger, format_context_status
 from microcode.session.permissions import PermissionStore
 from microcode.session.store import Session
 from microcode.types import ChatMessage, ModelAdapter
-from microcode.model.usage import UsageLedger
 
 
 def format_status(
@@ -22,8 +21,6 @@ def format_status(
     """Plain snapshot of this chat. Local only."""
 
     user_turns = sum(1 for message in messages if message.get("role") == "user")
-    used = context_chars(messages)
-    limit = compact_limit()
     notes = len(memory.manager.all_entries()) if memory is not None else 0
     writes = len(permissions.writes) if permissions is not None else 0
     commands = len(permissions.commands) if permissions is not None else 0
@@ -40,7 +37,7 @@ def format_status(
         f"session: {session.id if session is not None else '(none)'}",
         *model_lines(model),
         f"you spoke: {user_turns} time(s)",
-        f"conversation: {used} / {limit} characters",
+        *format_context_status(messages, ledger),
         f"memory notes: {notes}",
         f"remembered approvals: {writes} write path(s), {commands} command(s)",
         f"permission mode: {mode}",

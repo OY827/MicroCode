@@ -80,6 +80,35 @@ def load_fallback_config() -> FallbackConfig:
     )
 
 
+DEFAULT_CONTEXT_WINDOW = 200_000
+SUMMARY_OUTPUT_RESERVE = 20_000
+AUTO_COMPACT_SAFETY_MARGIN = 13_000
+MANUAL_COMPACT_SAFETY_MARGIN = 3_000
+
+
+def context_window() -> int:
+    """Model context window. MICROCODE_MAX_TOKENS is only the generation cap."""
+
+    load_dotenv()
+    raw = (os.environ.get("MICROCODE_CONTEXT_WINDOW") or "").strip()
+    if not raw:
+        return DEFAULT_CONTEXT_WINDOW
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return DEFAULT_CONTEXT_WINDOW
+
+
+def auto_compact_threshold(window: int | None = None) -> int:
+    size = context_window() if window is None else window
+    return size - SUMMARY_OUTPUT_RESERVE - AUTO_COMPACT_SAFETY_MARGIN
+
+
+def manual_compact_threshold(window: int | None = None) -> int:
+    size = context_window() if window is None else window
+    return size - SUMMARY_OUTPUT_RESERVE - MANUAL_COMPACT_SAFETY_MARGIN
+
+
 def load_model_config() -> ModelConfig:
     load_dotenv()
     try:

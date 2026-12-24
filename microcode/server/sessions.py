@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from microcode.model.usage import UsageLedger, context_status_snapshot
 from microcode.session.store import Session, SessionStore
 
 
@@ -9,6 +10,7 @@ def public_session(session: Session, *, include_messages: bool) -> dict:
     """Fields the browser needs to redraw a session. No checkpoint blobs."""
 
     messages = list(session.messages)
+    snapshot = context_status_snapshot(messages, UsageLedger.from_dict(session.usage))
     body = {
         "id": session.id,
         "cwd": session.cwd,
@@ -19,6 +21,10 @@ def public_session(session: Session, *, include_messages: bool) -> dict:
         "plan_only": bool(session.plan_only),
         "plan_decision": str(session.plan_decision or ""),
         "plan": dict(session.plan) if isinstance(session.plan, dict) else {},
+        "context_chars": snapshot["chars"],
+        "context_tokens": snapshot["tokens"],
+        "context_window": snapshot["window"],
+        "auto_compact_at": snapshot["auto_compact"],
     }
     if include_messages:
         body["messages"] = messages

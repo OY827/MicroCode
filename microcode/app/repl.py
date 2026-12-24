@@ -66,7 +66,7 @@ HELP_TEXT = """Local commands:
   /jobs      Show background shell jobs
   /readiness Local checkup: keys, address, backup key (no network)
   /init      Scan the repo: how to test, what not to touch
-  /compact   Shrink older tool results; fat output goes to .microcode/tool-results/
+  /compact   Summarize older turns; fall back to local trim if summary is unavailable
   /undo      Restore the last write group (files only)
   /redo      Re-apply the last undo or rewind
   /checkpoints              List rewind checkpoints
@@ -261,7 +261,7 @@ def apply_local_command(
     jobs: JobStore | None = None,
     usage: UsageLedger | None = None,
 ) -> LocalCommandResult:
-    """Run a local slash command. Does not talk to the model."""
+    """Run a local slash command. `/compact` may call the current model to summarize."""
 
     local = handle_local_command(text)
     if local is None:
@@ -373,11 +373,20 @@ def apply_local_command(
             ),
         )
     if local == "compact":
-        current, report = compact_messages(current, force=True, cwd=cwd)
+        current, report = compact_messages(
+            current,
+            force=True,
+            cwd=cwd,
+            model=current_model,
+            usage=ledger,
+            tools=tools,
+            transcript_path=str(tape_path(cwd)),
+        )
         if session is not None:
-            session.messages = current
             if store is not None:
-                store.save(session)
+                store.save_snapshot(session, current)
+            else:
+                session.messages = current
         return LocalCommandResult(handled=True, output=report.summary(), messages=current)
     if local == "memory":
         if memory is None:

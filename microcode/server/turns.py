@@ -14,6 +14,7 @@ from microcode.app.main import SYSTEM_PROMPT
 from microcode.app.repl import apply_local_command, arun_user_turn, handle_local_command
 from microcode.app.shortcuts import execute_tool_shortcut, parse_tool_shortcut
 from microcode.model.mock import MockModelAdapter
+from microcode.model.usage import UsageLedger
 from microcode.session.store import Session, SessionStore
 from microcode.tools import create_default_tool_registry
 from microcode.workspace.mcp import attach_mcp_tools
@@ -245,6 +246,7 @@ async def _arun_turn(app, session: Session, text: str, turn: Turn) -> None:
 
 async def _arun_model_turn(app, session: Session, text: str, turn: Turn, tools) -> int:
     model = _model_for(app, tools, session)
+    ledger = UsageLedger.from_dict(session.usage)
     messages = await arun_user_turn(
         model=model,
         tools=tools,
@@ -294,6 +296,7 @@ async def _arun_model_turn(app, session: Session, text: str, turn: Turn, tools) 
         permissions=app.state.permissions,
         todos=app.state.todos,
         jobs=app.state.jobs,
+        usage=ledger,
     )
     return len(messages)
 
@@ -320,6 +323,7 @@ def _run_local(app, session: Session, text: str, turn: Turn, tools) -> int | Non
         permissions=app.state.permissions,
         todos=app.state.todos,
         jobs=app.state.jobs,
+        usage=UsageLedger.from_dict(session.usage),
     )
     if local.handled:
         # /model <name> returns a switched adapter; keep it for later turns.

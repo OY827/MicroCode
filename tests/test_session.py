@@ -106,6 +106,50 @@ def test_user_turn_persists_messages(tmp_path: Path) -> None:
     assert "id:" in summarize_session(loaded)
 
 
+def test_resume_reads_compacted_messages_snapshot(tmp_path: Path) -> None:
+    from microcode.app.repl import apply_local_command
+    from microcode.types import AgentStep
+
+    class SummaryModel:
+        def next(self, messages, on_text_delta=None) -> AgentStep:
+            return AgentStep(
+                type="assistant",
+                content="<summary>\nPrimary Request and Intent\nkeep going\n</summary>",
+            )
+
+        def next_without_tools(self, messages, on_text_delta=None) -> AgentStep:
+            return self.next(messages, on_text_delta=on_text_delta)
+
+    history = [{"role": "system", "content": "sys"}]
+    for index in range(8):
+        history.append({"role": "user", "content": f"old task {index}"})
+        history.append({"role": "assistant", "content": ("x" * 90_000) + f"-{index}"})
+    history.extend(
+        [
+            {"role": "user", "content": "recent"},
+            {"role": "assistant", "content": "ok"},
+            {"role": "user", "content": "continue"},
+        ]
+    )
+    store = SessionStore(tmp_path)
+    session = store.create(str(tmp_path), history)
+    store.save(session)
+    apply_local_command(
+        "/compact",
+        model=SummaryModel(),
+        tools=_echo_registry(),
+        messages=session.messages,
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+    )
+    loaded = store.load(session.id)
+    joined = "\n".join(str(message.get("content", "")) for message in loaded.messages)
+    assert "This conversation was compacted" in joined
+    assert "old task 0" not in joined
+    assert len(loaded.messages) < len(history)
+
+
 def test_plan_only_roundtrip_and_missing_keys_default_off(tmp_path: Path) -> None:
     store = SessionStore(tmp_path)
     session = store.create(str(tmp_path), [{"role": "system", "content": "sys"}])

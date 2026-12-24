@@ -14,7 +14,15 @@ from langgraph.utils.runnable import RunnableCallable
 from microcode.agent.cancel import TurnCancel, TurnCancelled, run_cancellable
 from microcode.agent.events import emit_event, thinking_text
 from microcode.agent.loop import INTERRUPTED_MESSAGE, _interrupt_calls, _interrupt_turn
-from microcode.agent.compact import CompactReport, compact_limit, compact_messages
+from microcode.agent.compact import (
+    CompactBreaker,
+    CompactReport,
+    ContentReplacementState,
+    RecoveryState,
+    compact_limit,
+    compact_turn_messages,
+    is_context_overflow_error,
+)
 from microcode.model.factory import model_label
 from microcode.model.messages import (
     assistant_transcript,
@@ -75,6 +83,9 @@ def run_graph_turn(
     on_event: Callable[[AgentEvent], None] | None = None,
     plan_only: bool = False,
     cancel: TurnCancel | None = None,
+    replacement_state: ContentReplacementState | None = None,
+    recovery_state: RecoveryState | None = None,
+    compact_breaker: CompactBreaker | None = None,
 ) -> list[ChatMessage]:
     """One user turn on a LangGraph. Nodes return only new messages.
 
@@ -111,6 +122,9 @@ def run_graph_turn(
             on_event=on_event,
             plan_only=plan_only,
             cancel=cancel,
+            replacement_state=replacement_state,
+            recovery_state=recovery_state,
+            compact_breaker=compact_breaker,
         )
     )
 
@@ -144,6 +158,9 @@ async def arun_graph_turn(
     on_event: Callable[[AgentEvent], None] | None = None,
     plan_only: bool = False,
     cancel: TurnCancel | None = None,
+    replacement_state: ContentReplacementState | None = None,
+    recovery_state: RecoveryState | None = None,
+    compact_breaker: CompactBreaker | None = None,
 ) -> list[ChatMessage]:
     """Async default-graph turn. CLI / TUI keep calling the sync wrapper."""
 
@@ -173,6 +190,9 @@ async def arun_graph_turn(
         on_event=on_event,
         plan_only=plan_only,
         cancel=cancel,
+        replacement_state=replacement_state,
+        recovery_state=recovery_state,
+        compact_breaker=compact_breaker,
     )
     user_text = _last_user_text(messages)
     if user_text:
@@ -336,11 +356,22 @@ def compile_turn_graph(
     on_event: Callable[[AgentEvent], None] | None = None,
     plan_only: bool = False,
     cancel: TurnCancel | None = None,
+    replacement_state: ContentReplacementState | None = None,
+    recovery_state: RecoveryState | None = None,
+    compact_breaker: CompactBreaker | None = None,
 ):
     """Compile the model/tool graph. Sub-agents invoke their own copy."""
 
     max_chars = compact_limit() if compact_max_chars is None else compact_max_chars
     box = {"streamed": False, "thinking_streamed": False, "stopped": False}
+    from microcode.context.manager import resolve_compact_runtime
+
+    turn_replacement, turn_recovery, turn_breaker = resolve_compact_runtime(
+        usage,
+        replacement_state=replacement_state,
+        recovery_state=recovery_state,
+        breaker=compact_breaker,
+    )
 
     def emit(event: AgentEvent) -> None:
         emit_event(on_event, event)
@@ -413,7 +444,17 @@ def compile_turn_graph(
             )
             emit_stop("cancelled")
             return _message_update(updated[start:], step=step + 1, route="end")
-        compacted, report = compact_messages(current, max_chars=max_chars, cwd=cwd)
+        compacted, report = compact_turn_messages(
+            current,
+            max_chars=max_chars,
+            cwd=cwd,
+            model=model,
+            usage=usage,
+            tools=tools,
+            replacement_state=turn_replacement,
+            recovery_state=turn_recovery,
+            breaker=turn_breaker,
+        )
         if report.compacted and on_compact:
             on_compact(report)
         if report.compacted and tape is not None:
@@ -438,52 +479,77 @@ def compile_turn_graph(
             emit({"type": "thinking", "text": chunk})
 
         started = time.perf_counter()
-        try:
-            wants_text = on_text_delta is not None or on_event is not None
-            wants_thinking = on_event is not None
-            next_step = await _ainvoke_model(
-                model,
-                compacted,
-                on_text_delta=emit_delta if wants_text else None,
-                on_thinking_delta=emit_thinking_delta if wants_thinking else None,
-                cancel=cancel,
-            )
-            if tape is not None:
-                tape.record_model(
-                    model=model_label(model),
-                    step=next_step,
-                    roles=[str(item.get("role", "")) for item in compacted],
-                    duration_ms=elapsed_ms(started),
+        next_step = None
+        overflow_retried = False
+        while next_step is None:
+            try:
+                wants_text = on_text_delta is not None or on_event is not None
+                wants_thinking = on_event is not None
+                next_step = await _ainvoke_model(
+                    model,
+                    compacted,
+                    on_text_delta=emit_delta if wants_text else None,
+                    on_thinking_delta=emit_thinking_delta if wants_thinking else None,
+                    cancel=cancel,
                 )
-            if usage is not None:
-                usage.record(
-                    model=model_label(model),
-                    usage=getattr(next_step, "usage", None),
-                    messages=compacted,
-                    step=next_step,
+                if tape is not None:
+                    tape.record_model(
+                        model=model_label(model),
+                        step=next_step,
+                        roles=[str(item.get("role", "")) for item in compacted],
+                        duration_ms=elapsed_ms(started),
+                    )
+                if usage is not None:
+                    usage.record(
+                        model=model_label(model),
+                        usage=getattr(next_step, "usage", None),
+                        messages=compacted,
+                        step=next_step,
+                    )
+            except (KeyboardInterrupt, TurnCancelled):
+                start = len(compacted)
+                updated = _interrupt_turn(
+                    compacted,
+                    on_assistant_message=on_assistant_message,
+                    on_text_delta=on_text_delta,
+                    streamed=box["streamed"],
+                    tape=tape,
                 )
-        except (KeyboardInterrupt, TurnCancelled):
-            start = len(compacted)
-            updated = _interrupt_turn(
-                compacted,
-                on_assistant_message=on_assistant_message,
-                on_text_delta=on_text_delta,
-                streamed=box["streamed"],
-                tape=tape,
-            )
-            emit_stop("cancelled")
-            return _message_update(updated[start:], full=updated if replaced else None, step=step + 1, route="end")
-        except Exception as error:  # noqa: BLE001
-            fallback = f"Model API error ({type(error).__name__}): {error}"
-            if tape is not None:
-                tape.record_stop("api_error", detail=type(error).__name__, duration_ms=elapsed_ms(started))
-            if on_assistant_message:
-                on_assistant_message(fallback)
-            emit({"type": "error", "text": fallback, "detail": type(error).__name__})
-            emit_stop("error", detail=type(error).__name__)
-            delta = [{"role": "assistant", "content": fallback}]
-            full = [*compacted, *delta] if replaced else None
-            return _message_update(delta, full=full, step=step + 1, route="end")
+                emit_stop("cancelled")
+                return _message_update(updated[start:], full=updated if replaced else None, step=step + 1, route="end")
+            except Exception as error:  # noqa: BLE001
+                if not overflow_retried and is_context_overflow_error(error):
+                    compacted, report = compact_turn_messages(
+                        compacted,
+                        force=True,
+                        cwd=cwd,
+                        model=model,
+                        usage=usage,
+                        tools=tools,
+                        replacement_state=turn_replacement,
+                        recovery_state=turn_recovery,
+                        breaker=turn_breaker,
+                    )
+                    overflow_retried = True
+                    replaced = True
+                    if (report.compacted or report.notice) and on_compact:
+                        on_compact(report)
+                    if report.compacted and tape is not None:
+                        tape.record_compact(report.summary())
+                    box["streamed"] = False
+                    box["thinking_streamed"] = False
+                    started = time.perf_counter()
+                    continue
+                fallback = f"Model API error ({type(error).__name__}): {error}"
+                if tape is not None:
+                    tape.record_stop("api_error", detail=type(error).__name__, duration_ms=elapsed_ms(started))
+                if on_assistant_message:
+                    on_assistant_message(fallback)
+                emit({"type": "error", "text": fallback, "detail": type(error).__name__})
+                emit_stop("error", detail=type(error).__name__)
+                delta = [{"role": "assistant", "content": fallback}]
+                full = [*compacted, *delta] if replaced else None
+                return _message_update(delta, full=full, step=step + 1, route="end")
 
         shown_thinking = thinking_text(next_step.thinking)
         if shown_thinking and not box["thinking_streamed"]:

@@ -4,7 +4,16 @@ import os
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
-from microcode.agent.compact import CompactReport, compact_limit, compact_messages
+from microcode.agent.compact import (
+    CompactBreaker,
+    CompactReport,
+    ContentReplacementState,
+    RecoveryState,
+    compact_limit,
+    compact_turn_messages,
+    is_context_overflow_error,
+)
+from microcode.context.manager import resolve_compact_runtime
 from microcode.agent.tape import TurnTape, elapsed_ms
 from microcode.model.factory import model_label
 from microcode.tools.registry import ToolContext, ToolRegistry
@@ -50,6 +59,9 @@ def run_agent_turn(
     on_event: Callable[..., None] | None = None,
     plan_only: bool = False,
     cancel=None,
+    replacement_state: ContentReplacementState | None = None,
+    recovery_state: RecoveryState | None = None,
+    compact_breaker: CompactBreaker | None = None,
 ) -> list[ChatMessage]:
     """One user task: model <-> tools until the model answers or hits max_steps.
 
@@ -87,14 +99,31 @@ def run_agent_turn(
             on_event=on_event,
             plan_only=plan_only,
             cancel=cancel,
+            replacement_state=replacement_state,
+            recovery_state=recovery_state,
+            compact_breaker=compact_breaker,
         )
 
     current_messages = list(messages)
     max_chars = compact_limit() if compact_max_chars is None else compact_max_chars
+    turn_replacement, turn_recovery, turn_breaker = resolve_compact_runtime(
+        usage,
+        replacement_state=replacement_state,
+        recovery_state=recovery_state,
+        breaker=compact_breaker,
+    )
 
     for _ in range(max_steps):
-        current_messages, report = compact_messages(
-            current_messages, max_chars=max_chars, cwd=cwd
+        current_messages, report = compact_turn_messages(
+            current_messages,
+            max_chars=max_chars,
+            cwd=cwd,
+            model=model,
+            usage=usage,
+            tools=tools,
+            replacement_state=turn_replacement,
+            recovery_state=turn_recovery,
+            breaker=turn_breaker,
         )
         if report.compacted and on_compact:
             on_compact(report)
@@ -112,38 +141,61 @@ def run_agent_turn(
                 on_text_delta(chunk)
 
         started = time.perf_counter()
-        try:
-            next_step = model.next(current_messages, on_text_delta=emit_delta if on_text_delta else None)
-            if tape is not None:
-                tape.record_model(
-                    model=model_label(model),
-                    step=next_step,
-                    roles=[str(item.get("role", "")) for item in current_messages],
-                    duration_ms=elapsed_ms(started),
+        next_step = None
+        overflow_retried = False
+        while next_step is None:
+            try:
+                next_step = model.next(current_messages, on_text_delta=emit_delta if on_text_delta else None)
+                if tape is not None:
+                    tape.record_model(
+                        model=model_label(model),
+                        step=next_step,
+                        roles=[str(item.get("role", "")) for item in current_messages],
+                        duration_ms=elapsed_ms(started),
+                    )
+                if usage is not None:
+                    usage.record(
+                        model=model_label(model),
+                        usage=getattr(next_step, "usage", None),
+                        messages=current_messages,
+                        step=next_step,
+                    )
+            except KeyboardInterrupt:
+                return _interrupt_turn(
+                    current_messages,
+                    on_assistant_message=on_assistant_message,
+                    on_text_delta=on_text_delta,
+                    streamed=streamed,
+                    tape=tape,
                 )
-            if usage is not None:
-                usage.record(
-                    model=model_label(model),
-                    usage=getattr(next_step, "usage", None),
-                    messages=current_messages,
-                    step=next_step,
-                )
-        except KeyboardInterrupt:
-            return _interrupt_turn(
-                current_messages,
-                on_assistant_message=on_assistant_message,
-                on_text_delta=on_text_delta,
-                streamed=streamed,
-                tape=tape,
-            )
-        except Exception as error:  # noqa: BLE001
-            fallback = f"Model API error ({type(error).__name__}): {error}"
-            if tape is not None:
-                tape.record_stop("api_error", detail=type(error).__name__, duration_ms=elapsed_ms(started))
-            if on_assistant_message:
-                on_assistant_message(fallback)
-            current_messages.append({"role": "assistant", "content": fallback})
-            return current_messages
+            except Exception as error:  # noqa: BLE001
+                if not overflow_retried and is_context_overflow_error(error):
+                    current_messages, report = compact_turn_messages(
+                        current_messages,
+                        force=True,
+                        cwd=cwd,
+                        model=model,
+                        usage=usage,
+                        tools=tools,
+                        replacement_state=turn_replacement,
+                        recovery_state=turn_recovery,
+                        breaker=turn_breaker,
+                    )
+                    overflow_retried = True
+                    if (report.compacted or report.notice) and on_compact:
+                        on_compact(report)
+                    if report.compacted and tape is not None:
+                        tape.record_compact(report.summary())
+                    streamed = False
+                    started = time.perf_counter()
+                    continue
+                fallback = f"Model API error ({type(error).__name__}): {error}"
+                if tape is not None:
+                    tape.record_stop("api_error", detail=type(error).__name__, duration_ms=elapsed_ms(started))
+                if on_assistant_message:
+                    on_assistant_message(fallback)
+                current_messages.append({"role": "assistant", "content": fallback})
+                return current_messages
 
         if streamed and on_text_delta:
             on_text_delta("\n")

@@ -11,6 +11,7 @@ from microcode.model.usage import UsageLedger
 
 def test_status_lists_live_chat_facts(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("MICROCODE_HOME", str(tmp_path / "user-home"))
+    monkeypatch.delenv("MICROCODE_CONTEXT_WINDOW", raising=False)
     store = SessionStore(tmp_path)
     session = store.create(str(tmp_path), [{"role": "system", "content": "sys"}])
     memory = ProjectMemory(tmp_path)
@@ -32,6 +33,13 @@ def test_status_lists_live_chat_facts(tmp_path: Path, monkeypatch) -> None:
     assert f"session: {session.id}" in text
     assert "offline mock" in text
     assert "you spoke: 1 time(s)" in text
+    assert "conversation:" in text
+    assert "characters" in text
+    assert "tokens:" in text
+    assert "200000" in text
+    assert "auto compact at 167000" in text
+    assert "80000" not in text
+    assert "/ 80000" not in text
     assert "memory notes: 1" in text
     assert "1 write path(s)" in text
     assert "permission mode: ask" in text

@@ -20,7 +20,13 @@ def to_langchain_messages(messages: list[ChatMessage]) -> list[BaseMessage]:
             converted.append(SystemMessage(content=str(message.get("content", ""))))
             continue
         if role == "user":
-            converted.append(HumanMessage(content=str(message.get("content", ""))))
+            text = str(message.get("content", ""))
+            if converted and isinstance(converted[-1], HumanMessage):
+                previous = converted[-1].content
+                previous_text = previous if isinstance(previous, str) else str(previous)
+                converted[-1] = HumanMessage(content=f"{previous_text}\n{text}")
+            else:
+                converted.append(HumanMessage(content=text))
             continue
         if role == "assistant":
             converted.append(AIMessage(content=_ai_content(message)))

@@ -25,8 +25,28 @@ class LangChainModelAdapter:
         on_text_delta: Any = None,
         on_thinking_delta: Any = None,
     ) -> AgentStep:
+        return self._complete(messages, bind_tools=True, on_text_delta=on_text_delta, on_thinking_delta=on_thinking_delta)
+
+    def next_without_tools(
+        self,
+        messages: list[ChatMessage],
+        on_text_delta: Any = None,
+        on_thinking_delta: Any = None,
+    ) -> AgentStep:
+        """Summary calls must not see tool schemas."""
+
+        return self._complete(messages, bind_tools=False, on_text_delta=on_text_delta, on_thinking_delta=on_thinking_delta)
+
+    def _complete(
+        self,
+        messages: list[ChatMessage],
+        *,
+        bind_tools: bool,
+        on_text_delta: Any = None,
+        on_thinking_delta: Any = None,
+    ) -> AgentStep:
         converted = to_langchain_messages(messages)
-        runnable = self._bound()
+        runnable = self._bound() if bind_tools else self.chat
         if self.stream and (on_text_delta is not None or on_thinking_delta is not None):
             return agent_step_from_ai_message(
                 _consume_stream(runnable, converted, on_text_delta, on_thinking_delta)

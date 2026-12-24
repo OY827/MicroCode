@@ -78,6 +78,7 @@ def run_subagent(agent_type: str, prompt: str, context) -> ToolResult:
         return ToolResult(ok=False, output="No model available to run a sub-agent.")
 
     from microcode.agent.graph import run_graph_turn
+    from microcode.context.manager import CompactBreaker, ContentReplacementState, RecoveryState
     from microcode.tools import create_subagent_tool_registry
 
     spec = AGENT_TYPES[agent_type]
@@ -117,6 +118,9 @@ def run_subagent(agent_type: str, prompt: str, context) -> ToolResult:
         permission_mode="read" if read_only else getattr(context, "permission_mode", "ask"),
         tape=nested_tape,
         timeout_scope=getattr(context, "timeout_scope", None),
+        replacement_state=ContentReplacementState(),
+        recovery_state=RecoveryState(),
+        compact_breaker=CompactBreaker(),
     )
     summary = _last_assistant(nested)
     if not summary:

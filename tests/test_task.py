@@ -122,6 +122,30 @@ def test_task_rejects_unknown_type(tmp_path: Path) -> None:
     assert "agent_type" in result.output
 
 
+def test_subagent_uses_independent_compact_state(tmp_path: Path, monkeypatch) -> None:
+    captured: dict = {}
+
+    def fake_run_graph_turn(**kwargs):
+        captured.update(kwargs)
+        return [{"role": "assistant", "content": "isolated summary"}]
+
+    monkeypatch.setattr("microcode.agent.graph.run_graph_turn", fake_run_graph_turn)
+    result = create_default_tool_registry().execute(
+        "task",
+        {"description": "plan login", "prompt": "How should we change login?", "agent_type": "plan"},
+        ToolContext(cwd=str(tmp_path), model=ScriptedModel([])),
+    )
+    assert result.ok
+    assert result.output == "isolated summary"
+    assert captured["replacement_state"] is not None
+    assert captured["recovery_state"] is not None
+    assert captured["compact_breaker"] is not None
+    assert captured.get("usage") is None
+    captured["replacement_state"].replacements["parent"] = "nope"
+    other = type(captured["replacement_state"])()
+    assert "parent" not in other.replacements
+
+
 def test_mock_task_explore(tmp_path: Path) -> None:
     (tmp_path / "notes.txt").write_text("hello\n", encoding="utf-8")
     messages = run_agent_turn(

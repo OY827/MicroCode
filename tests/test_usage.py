@@ -50,7 +50,8 @@ def test_ledger_uses_api_usage_when_present() -> None:
     assert "gpt-4o-mini" in text
 
 
-def test_ledger_estimates_when_api_omits_usage() -> None:
+def test_ledger_estimates_when_api_omits_usage(monkeypatch) -> None:
+    monkeypatch.delenv("MICROCODE_CONTEXT_WINDOW", raising=False)
     ledger = UsageLedger()
     messages = [{"role": "user", "content": "x" * 40}]
     ledger.record(
@@ -62,9 +63,14 @@ def test_ledger_estimates_when_api_omits_usage() -> None:
     assert ledger.calls == 1
     assert ledger.estimated_calls == 1
     assert ledger.input_tokens >= 1
-    text = ledger.format(model_name="mock")
+    text = ledger.format(model_name="mock", messages=messages)
     assert "not a real bill" in text
     assert "characters/4" in text
+    assert "conversation: 40 characters" in text
+    assert "tokens:" in text
+    assert "200000" in text
+    assert "auto compact at 167000" in text
+    assert "80000" not in text
 
 
 def test_price_table_matches_known_models() -> None:

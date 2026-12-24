@@ -107,7 +107,12 @@ def test_status_readiness_compact_run_without_model(tmp_path, monkeypatch: pytes
     session_id = _open_session(client)
 
     status = _run_text(client, session_id, "/status")
-    assert str(tmp_path) in _tokens(status)
+    status_text = _tokens(status)
+    assert str(tmp_path) in status_text
+    assert "tokens:" in status_text
+    assert "200000" in status_text
+    assert "auto compact at 167000" in status_text
+    assert "80000" not in status_text
     assert status[-1]["event"] == "done"
     assert status[-1]["data"]["reload"] is False
 
@@ -192,6 +197,51 @@ def test_compact_keep_events_when_history_changes(tmp_path, monkeypatch: pytest.
     assert done["reload"] is True
     assert done["keep_events"] is True
     assert _tokens(events)
+
+
+def test_web_compact_spills_oversized_tool_result(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    _forbid_model(monkeypatch)
+    client = _live_client(create_app(str(tmp_path), mock=True))
+    session_id = _open_session(client)
+    path = tmp_path / ".microcode" / "sessions" / f"{session_id}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    blob = "HEAD" + ("z" * 50_010) + "TAIL"
+    data["messages"] = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "read"},
+        {
+            "role": "assistant_tool_call",
+            "toolUseId": "spill-web",
+            "toolName": "read_file",
+            "input": {"path": "big.txt"},
+        },
+        {
+            "role": "tool_result",
+            "toolUseId": "spill-web",
+            "toolName": "read_file",
+            "content": blob,
+            "isError": False,
+        },
+        {"role": "assistant", "content": "done"},
+        {"role": "user", "content": "next"},
+    ]
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    events = _run_text(client, session_id, "/compact")
+    assert events[-1]["event"] == "done"
+    assert _tokens(events)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stub = str(stored["messages"][3]["content"])
+    assert stub.startswith("[compacted]")
+    assert (tmp_path / ".microcode" / "tool-results" / "spill-web.txt").is_file()
+    shown = client.get(f"/api/sessions/{session_id}")
+    assert shown.status_code == 200
+    body = shown.json()
+    assert body["context_window"] == 200_000
+    assert body["auto_compact_at"] == 167_000
+    assert "context_tokens" in body
+    assert "context_chars" in body
 
 
 def test_mcp_lists_connected_servers_after_web_startup(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
