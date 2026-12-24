@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from difflib import unified_diff
 from pathlib import Path
 
@@ -7,7 +8,35 @@ from microcode.tools.registry import ToolContext, ToolResult
 from microcode.workspace.paths import relative_workspace_path, resolve_tool_path
 
 PROTECTED_NAMES = {".env"}
+DENY_WRITE_FILES = {
+    ".microcode/permissions.local.yaml",
+    ".microcode/permissions.yaml",
+    ".microcode/mcp.json",
+}
+DENY_WRITE_SKILLS = ".microcode/skills"
 PREVIEW_LINE_LIMIT = 80
+
+
+def _deny_key(path: str) -> str:
+    text = path.replace("\\", "/")
+    return text.casefold() if os.name == "nt" else text
+
+
+def protected_write_path(cwd: str, target: Path) -> str | None:
+    """Return the workspace-relative path when a built-in write must refuse it."""
+
+    try:
+        rel = relative_workspace_path(cwd, target)
+    except ValueError:
+        rel = target.name
+    if target.name in PROTECTED_NAMES:
+        return rel
+    key = _deny_key(rel)
+    deny_files = {_deny_key(item) for item in DENY_WRITE_FILES}
+    skills = _deny_key(DENY_WRITE_SKILLS)
+    if key in deny_files or key == skills or key.startswith(skills + "/"):
+        return rel
+    return None
 
 
 def apply_file_change(
@@ -18,8 +47,9 @@ def apply_file_change(
     tool: str = "write_file",
 ) -> ToolResult:
     target = resolve_tool_path(context, input_path)
-    if target.name in PROTECTED_NAMES:
-        return ToolResult(ok=False, output=f"Refusing to write protected file: {input_path}")
+    blocked = protected_write_path(context.cwd, target)
+    if blocked:
+        return ToolResult(ok=False, output=f"Refusing to write protected path: {blocked}")
 
     old_content = ""
     existed = target.exists()

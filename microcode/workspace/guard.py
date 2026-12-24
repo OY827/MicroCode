@@ -25,6 +25,30 @@ _POWERSHELL_ENCODED_RE = re.compile(
     r"(?:^|\s)(?:-enc|-encodedcommand|iex|invoke-expression)(?:\s|$)",
     re.IGNORECASE,
 )
+_FORK_BOMB_RE = re.compile(r":\s*\(\s*\)\s*\{.*:\s*\|", re.DOTALL)
+SAFE_COMMANDS = (
+    "ls",
+    "dir",
+    "pwd",
+    "echo",
+    "cat",
+    "head",
+    "tail",
+    "wc",
+    "whoami",
+    "hostname",
+    "ver",
+    "where",
+    "git status",
+    "git diff",
+    "git log",
+    "python --version",
+    "python -V",
+    "py --version",
+    "java -version",
+    "java --version",
+)
+_UNSAFE_MARKERS = ("|", ";", "&&", ">", "$(", "`")
 
 
 def _strip_wrapping_quotes(token: str) -> str:
@@ -68,6 +92,8 @@ def refuse_command(command: str) -> str | None:
         return "Command is empty."
     if "\n" in raw or "\r" in raw:
         return "Refusing a multi-line command."
+    if _FORK_BOMB_RE.search(raw):
+        return "Refusing command: fork bomb"
     try:
         tokens = split_command_line(raw)
     except ValueError as error:
@@ -114,6 +140,26 @@ def _dangerous(program: str, args: list[str], lowered: list[str]) -> str | None:
     if _POWERSHELL_RE.search(line) and _POWERSHELL_ENCODED_RE.search(line):
         return "PowerShell encoded or invoke-expression"
     return None
+
+
+def is_safe_command(command: str) -> bool:
+    """True when a run_command line matches the built-in read-only whitelist."""
+
+    trimmed = (command or "").strip()
+    if not trimmed:
+        return False
+    if any(marker in trimmed for marker in _UNSAFE_MARKERS):
+        return False
+    try:
+        tokens = split_command_line(trimmed)
+    except ValueError:
+        return False
+    if not tokens:
+        return False
+    for safe in SAFE_COMMANDS:
+        if trimmed == safe or trimmed.startswith(safe + " "):
+            return True
+    return False
 
 
 def argv_for(command: str) -> list[str]:

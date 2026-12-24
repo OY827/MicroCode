@@ -4,7 +4,7 @@ import os
 import shutil
 from pathlib import Path
 
-from microcode.workspace.edit import PROTECTED_NAMES
+from microcode.workspace.edit import protected_write_path
 from microcode.tools.registry import ToolResult, make_tool
 from microcode.workspace.paths import relative_workspace_path, resolve_tool_path, workspace_root
 
@@ -43,19 +43,20 @@ def _is_within(parent: Path, child: Path) -> bool:
         return False
 
 
-def _is_protected(path: Path) -> bool:
-    return path.name in PROTECTED_NAMES
+def _is_protected(cwd: str, path: Path) -> bool:
+    return protected_write_path(cwd, path) is not None
 
 
-def _find_protected(root: Path) -> Path | None:
-    if _is_protected(root):
+def _find_protected(cwd: str, root: Path) -> Path | None:
+    if _is_protected(cwd, root):
         return root
     if root.is_file():
         return None
     for dirpath, dirnames, filenames in os.walk(root):
         for name in list(dirnames) + filenames:
-            if name in PROTECTED_NAMES:
-                return Path(dirpath) / name
+            candidate = Path(dirpath) / name
+            if _is_protected(cwd, candidate):
+                return candidate
     return None
 
 
@@ -124,9 +125,13 @@ def _run_copy(input_data: dict, context) -> ToolResult:
         return ToolResult(ok=False, output="Source and destination are the same path")
     if src == workspace_root(context.cwd):
         return ToolResult(ok=False, output="Refusing to copy the workspace root")
-    protected = _find_protected(src)
-    if protected is not None or _is_protected(dst):
-        return ToolResult(ok=False, output="Refusing to copy a protected file")
+    protected = _find_protected(context.cwd, src)
+    blocked = protected or (dst if _is_protected(context.cwd, dst) else None)
+    if blocked is not None:
+        return ToolResult(
+            ok=False,
+            output=f"Refusing to copy a protected path: {_rel(context.cwd, blocked)}",
+        )
     if src.is_dir() and _is_within(src, dst):
         return ToolResult(ok=False, output="Destination is inside the source directory")
 
@@ -174,9 +179,13 @@ def _run_move(input_data: dict, context) -> ToolResult:
         return ToolResult(ok=False, output="Source and destination are the same path")
     if src == workspace_root(context.cwd):
         return ToolResult(ok=False, output="Refusing to move the workspace root")
-    protected = _find_protected(src)
-    if protected is not None or _is_protected(dst):
-        return ToolResult(ok=False, output="Refusing to move a protected file")
+    protected = _find_protected(context.cwd, src)
+    blocked = protected or (dst if _is_protected(context.cwd, dst) else None)
+    if blocked is not None:
+        return ToolResult(
+            ok=False,
+            output=f"Refusing to move a protected path: {_rel(context.cwd, blocked)}",
+        )
     if src.is_dir() and _is_within(src, dst):
         return ToolResult(ok=False, output="Destination is inside the source directory")
     if dst.exists():
@@ -208,8 +217,12 @@ def _run_delete(input_data: dict, context) -> ToolResult:
         return ToolResult(ok=False, output=f"Path does not exist: {input_data['path']}")
     if target == workspace_root(context.cwd):
         return ToolResult(ok=False, output="Refusing to delete the workspace root")
-    if _find_protected(target) is not None:
-        return ToolResult(ok=False, output="Refusing to delete a protected file")
+    protected = _find_protected(context.cwd, target)
+    if protected is not None:
+        return ToolResult(
+            ok=False,
+            output=f"Refusing to delete a protected path: {_rel(context.cwd, protected)}",
+        )
     if target.is_dir() and not input_data["recursive"]:
         return ToolResult(ok=False, output="Use recursive=true to delete directories")
 

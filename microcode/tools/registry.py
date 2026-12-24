@@ -99,6 +99,8 @@ class ToolContext:
             parse_approval,
             tool_subject,
         )
+        from microcode.workspace.guard import is_safe_command
+
         self.permission_error = None
         decided = None
         if self.permissions is not None and key and (tool or kind):
@@ -114,6 +116,8 @@ class ToolContext:
         if mode == "read":
             return False
         if decided is not None and decided.effect == "allow":
+            return True
+        if (tool or "") == "run_command" and is_safe_command(key or ""):
             return True
         if mode == "yes":
             return True

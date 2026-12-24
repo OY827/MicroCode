@@ -186,7 +186,7 @@ def test_command_approval_yes_runs_and_no_rejects(tmp_path, monkeypatch: pytest.
 
     started = client.post(
         f"/api/sessions/{session_id}/turns",
-        json={"text": "/cmd python --version"},
+        json={"text": "/cmd python -c \"print('approve-ok')\""},
     )
     assert started.status_code == 202
     turn_id = started.json()["turn_id"]
@@ -199,14 +199,14 @@ def test_command_approval_yes_runs_and_no_rejects(tmp_path, monkeypatch: pytest.
     events = _finish_turn(client, session_id, turn_id)
     result = next(item for item in events if item["event"] == "tool_result")
     assert result["data"]["is_error"] is False
-    assert "Python" in result["data"]["output"]
+    assert "approve-ok" in result["data"]["output"]
 
     # The mock model shorts any turn that follows an earlier tool_result,
     # so the reject half needs a fresh session.
     session_id = _open_session(client)
     started = client.post(
         f"/api/sessions/{session_id}/turns",
-        json={"text": "/cmd python --version"},
+        json={"text": "/cmd python -c \"print('approve-ok')\""},
     )
     assert started.status_code == 202
     turn_id = started.json()["turn_id"]
