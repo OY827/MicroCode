@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from microcode.workspace.skills import load_skill as read_skill
+from microcode.skills.activation import activate_skill
+from microcode.workspace.skills import discover_skills, load_skill as read_skill
 from microcode.tools.registry import ToolResult, make_tool
 
 
@@ -14,24 +15,34 @@ def _validate(input_data: dict) -> dict:
 def _run(input_data: dict, context) -> ToolResult:
     skill = read_skill(context.cwd, input_data["name"])
     if skill is None:
-        return ToolResult(ok=False, output=f"Unknown skill: {input_data['name']}")
-    return ToolResult(
-        ok=True,
-        output="\n".join(
-            [
-                f"SKILL: {skill.name}",
-                f"PATH: {skill.path}",
-                "",
-                skill.content,
-            ]
-        ),
+        return ToolResult(ok=False, output=_unknown_skill_message(context.cwd, input_data["name"]))
+    output = "\n".join(
+        [
+            f"SKILL: {skill.name}",
+            f"PATH: {skill.path}",
+            "",
+            skill.content,
+        ]
     )
+    activate_skill(context.cwd, skill.name, output)
+    return ToolResult(ok=True, output=output)
+
+
+def _unknown_skill_message(cwd: str, name: str) -> str:
+    available = [skill.name for skill in discover_skills(cwd)]
+    lines = [f"Unknown skill: {name}"]
+    if available:
+        lines.append("Available skills:")
+        lines.extend(f"- {item}" for item in available)
+    else:
+        lines.append("No local skills available.")
+    return "\n".join(lines)
 
 
 load_skill_tool = make_tool(
     name="load_skill",
     description=(
-        "Load a local SKILL.md by name from .microcode/skills/<name>/SKILL.md. "
+        "Load a local skill by name from project or user skill directories. "
         "Use when a listed skill matches the current task."
     ),
     input_schema={

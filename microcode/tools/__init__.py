@@ -16,7 +16,7 @@ from microcode.tools.load_skill import load_skill_tool
 from microcode.tools.patch_file import patch_file_tool
 from microcode.tools.read_file import read_file_tool
 from microcode.tools.run_command import run_command_tool
-from microcode.tools.task import NESTED_AGENT_TOOLS, task_tool
+from microcode.tools.task import NESTED_AGENT_TOOLS, READ_ONLY_TOOLS, task_tool
 from microcode.tools.test_runner import test_runner_tool
 from microcode.tools.todo_write import todo_write_tool
 from microcode.tools.web_fetch import web_fetch_tool
@@ -70,3 +70,19 @@ def create_explore_tool_registry() -> ToolRegistry:
     return create_subagent_tool_registry(
         frozenset({"list_files", "file_tree", "read_file", "grep_files", "find_symbols", "find_references"})
     )
+
+
+def create_fork_tool_registry(tools: ToolRegistry, *, plan_only: bool = False) -> ToolRegistry:
+    """Main-session tools for a fork skill, minus nested agents. Plan-only stays read-only."""
+
+    allowed = set(READ_ONLY_TOOLS) | {"load_skill"} if plan_only else None
+    visible = {getattr(tool, "name", "") for tool in tools.list()}
+    registry = ToolRegistry([])
+    registry.mcp_catalog = getattr(tools, "mcp_catalog", None)
+    for name, wrapped in tools._tools.items():
+        if name not in visible or name in NESTED_AGENT_TOOLS:
+            continue
+        if allowed is not None and name not in allowed:
+            continue
+        registry._tools[name] = wrapped
+    return registry

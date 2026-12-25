@@ -51,6 +51,7 @@ from microcode.session.switch import (
     recent_sessions,
     resolve_session_ref,
 )
+from microcode.skills.activation import activated_names, bind_session_activation
 from microcode.workspace.skills import discover_skills, format_skill_list, load_skill
 from microcode.session.todos import TodoStore
 from microcode.tools.registry import ToolRegistry
@@ -251,11 +252,15 @@ def _handle_mode_command(text: str, session: Session | None, store: SessionStore
     return MODE_USAGE
 
 
-def _handle_skills_command(text: str, cwd: str) -> str:
+def _handle_skills_command(
+    text: str,
+    cwd: str,
+    messages: list[ChatMessage] | None = None,
+) -> str:
     _name, args, _is_command = parse_command(text)
     parts = args.split(None, 1)
     if not parts:
-        return format_skill_list(discover_skills(cwd))
+        return _format_skills_listing(cwd, messages)
     action = parts[0].lower()
     rest = parts[1].strip() if len(parts) > 1 else ""
     if action == "info":
@@ -281,6 +286,16 @@ def _handle_skills_command(text: str, cwd: str) -> str:
         lines.extend(warnings)
         return "\n".join(lines)
     return "Usage: /skills  |  /skills info <name>  |  /skills reload"
+
+
+def _format_skills_listing(cwd: str, messages: list[ChatMessage] | None = None) -> str:
+    listing = format_skill_list(discover_skills(cwd))
+    active = activated_names(cwd, messages)
+    if not active:
+        return listing
+    lines = [listing, "", "已激活"]
+    lines.extend(active)
+    return "\n".join(lines)
 
 
 def handle_local_command(text: str) -> str | None:
@@ -322,6 +337,7 @@ def apply_local_command(
 
     from microcode.commands.catalog import ensure_commands
 
+    bind_session_activation(session)
     ensure_commands(cwd)
     command = resolve_command(text)
     if command is not None and command.type == CommandType.PROMPT:
@@ -536,7 +552,10 @@ def apply_local_command(
             ),
         )
     if local == "skills":
-        return LocalCommandResult(handled=True, output=_handle_skills_command(text, cwd))
+        return LocalCommandResult(
+            handled=True,
+            output=_handle_skills_command(text, cwd, current),
+        )
     if local == "mcp":
         return LocalCommandResult(
             handled=True,
@@ -615,6 +634,7 @@ def run_user_turn(
 
     if permissions is not None and session is not None:
         permissions.bind_session(session, store)
+    bind_session_activation(session)
     next_messages, turn_start, tape, current_checkpoint = _prepare_user_turn(
         model=model,
         messages=messages,
@@ -627,34 +647,64 @@ def run_user_turn(
         tools=tools,
         expand_prompt=expand_prompt,
     )
-    next_messages = run_agent_turn(
-        model=model,
-        tools=tools,
-        messages=next_messages,
-        cwd=cwd,
-        on_tool_start=on_tool_start,
-        on_tool_result=on_tool_result,
-        on_assistant_message=on_assistant_message,
-        on_text_delta=on_text_delta,
-        on_event=on_event,
-        on_write_preview=on_write_preview,
-        on_approve=on_approve,
-        on_revise_write=on_revise_write,
-        on_ask_user=on_ask_user,
-        checkpoint=current_checkpoint,
-        compact_max_chars=compact_max_chars,
-        on_compact=on_compact,
-        permissions=permissions,
-        todos=todos,
-        jobs=jobs,
-        usage=usage,
-        permission_mode=session.permission_mode if session is not None else "ask",
-        plan_only=bool(session.plan_only) if session is not None else False,
-        cancel=cancel,
-        tape=tape,
-        thread_id=session.id if session is not None else None,
-        max_steps=max_steps,
-    )
+    fork = _fork_skill_request(user_text, cwd) if expand_prompt else None
+    if fork is not None:
+        skill, arguments = fork
+        from microcode.skills.executor import run_fork_skill
+
+        reply = run_fork_skill(
+            skill=skill,
+            arguments=arguments,
+            history=list(messages),
+            model=model,
+            tools=tools,
+            cwd=cwd,
+            plan_only=bool(session.plan_only) if session is not None else False,
+            permission_mode=session.permission_mode if session is not None else "ask",
+            on_tool_start=on_tool_start,
+            on_tool_result=on_tool_result,
+            on_write_preview=on_write_preview,
+            on_approve=on_approve,
+            on_revise_write=on_revise_write,
+            checkpoint=current_checkpoint,
+            permissions=permissions,
+            todos=todos,
+            jobs=jobs,
+            tape=tape,
+            cancel=cancel,
+        )
+        next_messages.append({"role": "assistant", "content": reply})
+        if on_assistant_message:
+            on_assistant_message(reply)
+    else:
+        next_messages = run_agent_turn(
+            model=model,
+            tools=tools,
+            messages=next_messages,
+            cwd=cwd,
+            on_tool_start=on_tool_start,
+            on_tool_result=on_tool_result,
+            on_assistant_message=on_assistant_message,
+            on_text_delta=on_text_delta,
+            on_event=on_event,
+            on_write_preview=on_write_preview,
+            on_approve=on_approve,
+            on_revise_write=on_revise_write,
+            on_ask_user=on_ask_user,
+            checkpoint=current_checkpoint,
+            compact_max_chars=compact_max_chars,
+            on_compact=on_compact,
+            permissions=permissions,
+            todos=todos,
+            jobs=jobs,
+            usage=usage,
+            permission_mode=session.permission_mode if session is not None else "ask",
+            plan_only=bool(session.plan_only) if session is not None else False,
+            cancel=cancel,
+            tape=tape,
+            thread_id=session.id if session is not None else None,
+            max_steps=max_steps,
+        )
     return _finish_user_turn(
         next_messages,
         model=model,
@@ -699,6 +749,7 @@ async def arun_user_turn(
 ) -> list[ChatMessage]:
     """Async counterpart of run_user_turn for the web event loop."""
 
+    bind_session_activation(session)
     next_messages, turn_start, tape, current_checkpoint = _prepare_user_turn(
         model=model,
         messages=messages,
@@ -711,34 +762,64 @@ async def arun_user_turn(
         tools=tools,
         expand_prompt=expand_prompt,
     )
-    next_messages = await arun_agent_turn(
-        model=model,
-        tools=tools,
-        messages=next_messages,
-        cwd=cwd,
-        on_tool_start=on_tool_start,
-        on_tool_result=on_tool_result,
-        on_assistant_message=on_assistant_message,
-        on_text_delta=on_text_delta,
-        on_event=on_event,
-        on_write_preview=on_write_preview,
-        on_approve=on_approve,
-        on_revise_write=on_revise_write,
-        on_ask_user=on_ask_user,
-        checkpoint=current_checkpoint,
-        compact_max_chars=compact_max_chars,
-        on_compact=on_compact,
-        permissions=permissions,
-        todos=todos,
-        jobs=jobs,
-        usage=usage,
-        permission_mode=session.permission_mode if session is not None else "ask",
-        plan_only=bool(session.plan_only) if session is not None else False,
-        cancel=cancel,
-        tape=tape,
-        thread_id=session.id if session is not None else None,
-        max_steps=max_steps,
-    )
+    fork = _fork_skill_request(user_text, cwd) if expand_prompt else None
+    if fork is not None:
+        skill, arguments = fork
+        from microcode.skills.executor import arun_fork_skill
+
+        reply = await arun_fork_skill(
+            skill=skill,
+            arguments=arguments,
+            history=list(messages),
+            model=model,
+            tools=tools,
+            cwd=cwd,
+            plan_only=bool(session.plan_only) if session is not None else False,
+            permission_mode=session.permission_mode if session is not None else "ask",
+            on_tool_start=on_tool_start,
+            on_tool_result=on_tool_result,
+            on_write_preview=on_write_preview,
+            on_approve=on_approve,
+            on_revise_write=on_revise_write,
+            checkpoint=current_checkpoint,
+            permissions=permissions,
+            todos=todos,
+            jobs=jobs,
+            tape=tape,
+            cancel=cancel,
+        )
+        next_messages.append({"role": "assistant", "content": reply})
+        if on_assistant_message:
+            on_assistant_message(reply)
+    else:
+        next_messages = await arun_agent_turn(
+            model=model,
+            tools=tools,
+            messages=next_messages,
+            cwd=cwd,
+            on_tool_start=on_tool_start,
+            on_tool_result=on_tool_result,
+            on_assistant_message=on_assistant_message,
+            on_text_delta=on_text_delta,
+            on_event=on_event,
+            on_write_preview=on_write_preview,
+            on_approve=on_approve,
+            on_revise_write=on_revise_write,
+            on_ask_user=on_ask_user,
+            checkpoint=current_checkpoint,
+            compact_max_chars=compact_max_chars,
+            on_compact=on_compact,
+            permissions=permissions,
+            todos=todos,
+            jobs=jobs,
+            usage=usage,
+            permission_mode=session.permission_mode if session is not None else "ask",
+            plan_only=bool(session.plan_only) if session is not None else False,
+            cancel=cancel,
+            tape=tape,
+            thread_id=session.id if session is not None else None,
+            max_steps=max_steps,
+        )
     return _finish_user_turn(
         next_messages,
         model=model,
@@ -763,20 +844,68 @@ def _prepare_user_turn(
     tools: ToolRegistry | None = None,
     expand_prompt: bool = True,
 ) -> tuple[list[ChatMessage], int, Any, WriteCheckpoint]:
-    if expand_prompt:
+    original_text = user_text
+    skill_messages = _inline_skill_messages(original_text, cwd, messages) if expand_prompt else None
+    if expand_prompt and skill_messages is None:
         user_text = expand_prompt_command(user_text)
     next_messages = list(messages)
     if system_prompt is not None:
         next_messages = apply_system_message(
             next_messages,
-            build_system_prompt(system_prompt, cwd, query=user_text, memory=memory, tools=tools),
+            build_system_prompt(system_prompt, cwd, query=original_text, memory=memory, tools=tools),
         )
-    next_messages.append({"role": "user", "content": user_text})
-    turn_start = len(next_messages) - 1
+    if skill_messages is not None:
+        next_messages.extend(skill_messages)
+        turn_start = len(next_messages) - len(skill_messages)
+    else:
+        next_messages.append({"role": "user", "content": user_text})
+        turn_start = len(next_messages) - 1
     tape = open_turn_tape(cwd, session.id if session is not None else "", turn_id=turn_id)
     if tape is not None:
-        tape.record_user(user_text)
+        tape.record_user(original_text)
     return next_messages, turn_start, tape, WriteCheckpoint()
+
+
+def _inline_skill_messages(
+    user_text: str,
+    cwd: str,
+    messages: list[ChatMessage],
+) -> list[ChatMessage] | None:
+    from microcode.commands.catalog import ensure_commands
+    from microcode.commands.parser import parse_command
+    from microcode.skills.executor import build_inline_messages, load_skill_for_command
+
+    ensure_commands(cwd)
+    command = resolve_command(user_text)
+    if command is None or command.source != "skill":
+        return None
+    skill = load_skill_for_command(cwd, command.name)
+    if skill is None or skill.mode != "inline":
+        return None
+    _name, args, _is_command = parse_command(user_text)
+    return build_inline_messages(
+        cwd=cwd,
+        user_text=user_text,
+        skill=skill,
+        arguments=args,
+        messages=messages,
+    )
+
+
+def _fork_skill_request(user_text: str, cwd: str):
+    from microcode.commands.catalog import ensure_commands
+    from microcode.commands.parser import parse_command
+    from microcode.skills.executor import load_skill_for_command
+
+    ensure_commands(cwd)
+    command = resolve_command(user_text)
+    if command is None or command.source != "skill":
+        return None
+    skill = load_skill_for_command(cwd, command.name)
+    if skill is None or skill.mode != "fork":
+        return None
+    _name, args, _is_command = parse_command(user_text)
+    return skill, args
 
 
 def _finish_user_turn(

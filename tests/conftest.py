@@ -18,12 +18,19 @@ def _reset_command_catalog() -> None:
     from microcode.commands import catalog
     from microcode.commands.builtins import builtin_registry
 
+    from microcode.skills.activation import reset_activation
+    from microcode.skills.loader import reset_loaders
+
     catalog._BOUND_CWD = None
     catalog._SKILLS_BOUND_FOR = None
     catalog._WARNINGS = []
     builtin_registry().unregister_sources({"project_file", "user_file", "skill"})
+    reset_loaders()
+    reset_activation()
     yield
     catalog._BOUND_CWD = None
     catalog._SKILLS_BOUND_FOR = None
     catalog._WARNINGS = []
     builtin_registry().unregister_sources({"project_file", "user_file", "skill"})
+    reset_loaders()
+    reset_activation()

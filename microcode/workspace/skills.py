@@ -3,7 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-MAX_SKILL_CHARS = 32_000
+from microcode.skills.loader import get_loader, project_skills_dir
+from microcode.skills.parser import MAX_SKILL_CHARS, extract_description
+
 SKILLS_DIRNAME = "skills"
 
 
@@ -19,59 +21,35 @@ class LoadedSkill(SkillSummary):
     content: str
 
 
-def extract_description(markdown: str) -> str:
-    normalized = markdown.replace("\r\n", "\n")
-    paragraphs = [block.strip() for block in normalized.split("\n\n") if block.strip()]
-    for block in paragraphs:
-        if block.startswith("#"):
-            continue
-        for line in [part.strip() for part in block.split("\n")]:
-            if line and not line.startswith("#"):
-                return line.replace("`", "")
-    return "No description provided."
-
-
 def skills_root(cwd: str | Path) -> Path:
-    return Path(cwd) / ".microcode" / SKILLS_DIRNAME
+    return project_skills_dir(cwd)
+
+
+def skill_load_warnings(cwd: str | Path) -> list[str]:
+    loader = get_loader(cwd)
+    loader.load_all()
+    return list(loader.warnings)
 
 
 def discover_skills(cwd: str | Path) -> list[SkillSummary]:
-    root = skills_root(cwd)
-    if not root.is_dir():
-        return []
+    loader = get_loader(cwd)
     found: list[SkillSummary] = []
-    for entry in sorted(root.iterdir(), key=lambda item: item.name.lower()):
-        if not entry.is_dir():
-            continue
-        skill = load_skill(cwd, entry.name)
-        if skill is not None:
-            found.append(SkillSummary(name=skill.name, description=skill.description, path=skill.path))
+    for skill in loader.catalog():
+        path = str(skill.source_path) if skill.source_path is not None else ""
+        found.append(SkillSummary(name=skill.name, description=skill.description, path=path))
     return found
 
 
 def load_skill(cwd: str | Path, name: str) -> LoadedSkill | None:
-    cleaned = _safe_skill_name(name)
-    if cleaned is None:
+    skill = get_loader(cwd).get(name)
+    if skill is None:
         return None
-    root = skills_root(cwd).resolve()
-    target = (root / cleaned / "SKILL.md").resolve()
-    try:
-        target.relative_to(root)
-    except ValueError:
-        return None
-    if not target.is_file():
-        return None
-    try:
-        content = target.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-    if len(content) > MAX_SKILL_CHARS:
-        content = content[:MAX_SKILL_CHARS].rstrip() + "\n... (skill truncated)"
+    path = str(skill.source_path) if skill.source_path is not None else ""
     return LoadedSkill(
-        name=cleaned,
-        description=extract_description(content),
-        path=str(target),
-        content=content,
+        name=skill.name,
+        description=skill.description,
+        path=path,
+        content=skill.prompt_body,
     )
 
 
@@ -98,10 +76,16 @@ def format_skill_list(skills: list[SkillSummary]) -> str:
     return "\n".join(lines)
 
 
-def _safe_skill_name(name: str) -> str | None:
-    cleaned = name.strip()
-    if not cleaned or cleaned in {".", ".."}:
-        return None
-    if any(sep in cleaned for sep in ("/", "\\", ":")):
-        return None
-    return cleaned
+__all__ = [
+    "MAX_SKILL_CHARS",
+    "LoadedSkill",
+    "SKILLS_DIRNAME",
+    "SkillSummary",
+    "discover_skills",
+    "extract_description",
+    "format_skill_catalog",
+    "format_skill_list",
+    "load_skill",
+    "skill_load_warnings",
+    "skills_root",
+]

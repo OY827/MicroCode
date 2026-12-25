@@ -299,6 +299,8 @@ def compact_context(
     compact_breaker = breaker if breaker is not None else CompactBreaker()
     _seed_state_from_messages(current, replacement_state)
     recovery_state.observe_messages(current)
+    if cwd:
+        recovery_state.merge_activated(cwd)
 
     compacted, spilled, spilled_paths = apply_tool_result_budget(
         current,
@@ -713,6 +715,15 @@ class RecoveryState:
                     self.skills[skill_name] = content
             pending_path = ""
             pending_skill = ""
+
+    def merge_activated(self, cwd: str) -> None:
+        from microcode.skills.activation import activated_skills
+
+        for name, content in activated_skills(cwd).items():
+            if not content:
+                continue
+            self.skills.pop(name, None)
+            self.skills[name] = content
 
     def attachment_text(self, tools: object | None = None) -> str:
         return build_recovery_attachment(self, _tool_names(tools))

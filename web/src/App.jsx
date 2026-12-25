@@ -334,6 +334,7 @@ export default function App() {
   const expandedRef = useRef(new Set())
   const bottomRef = useRef(null)
   const esRef = useRef(null)
+  const openSessionRef = useRef(async () => {})
   editorStateRef.current = editor
 
   const loadSessions = useCallback(async () => {
@@ -446,7 +447,7 @@ export default function App() {
           if (open && open.content === open.saved) reloadCleanEditor(open.path)
           const nextId = data.session_id && data.session_id !== sid ? data.session_id : sid
           if (nextId !== sid) {
-            openSession(nextId)
+            openSessionRef.current(nextId)
             loadSessions()
           } else if (data.reload === false) {
             // Pure slash output lives only in the event log.
@@ -476,7 +477,7 @@ export default function App() {
         setRunning(false)
       }
     },
-    [applyPlanState, closeEvents, loadChanges, loadSession, loadSessions, openSession, refreshTree, reloadCleanEditor]
+    [applyPlanState, closeEvents, loadChanges, loadSession, loadSessions, refreshTree, reloadCleanEditor]
   )
 
   // Open a session and re-attach to a turn that is still waiting or running,
@@ -500,6 +501,7 @@ export default function App() {
     },
     [applyPlanState, closeEvents, loadChanges, subscribe]
   )
+  openSessionRef.current = openSession
 
   const openFile = async (path) => {
     const current = editorStateRef.current
@@ -555,7 +557,7 @@ export default function App() {
     const text = input.trim()
     if (!text || !sessionId || running) return
     // On the web these mean "close the session view", never kill the server.
-    if (text === '/exit' || text === '/quit') {
+    if (text.toLowerCase() === '/exit' || text.toLowerCase() === '/quit') {
       setInput('')
       closeEvents()
       setSessionId(null)

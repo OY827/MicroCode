@@ -348,3 +348,53 @@ def test_plan_task_opens_plan_only_and_do_closes_it(tmp_path: Path) -> None:
     )
     assert closed.handled is True
     assert store.load(session.id).plan_only is False
+
+
+def test_plan_only_fork_cannot_write_or_run_commands(tmp_path: Path) -> None:
+    target = tmp_path / "notes.txt"
+    target.write_text("before\n", encoding="utf-8")
+    skill_dir = tmp_path / ".microcode" / "skills" / "audit"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: audit\nmode: fork\ncontext: none\n---\nInspect the workspace.\n",
+        encoding="utf-8",
+    )
+    store, session = _session(tmp_path, plan_only=True)
+    outputs: list[str] = []
+    run_user_turn(
+        model=ScriptedModel(
+            [
+                AgentStep(
+                    type="tool_calls",
+                    calls=[
+                        {
+                            "id": "1",
+                            "toolName": "write_file",
+                            "input": {
+                                "path": "notes.txt",
+                                "content": "changed\n",
+                                "reason": "fork write",
+                            },
+                        }
+                    ],
+                ),
+                AgentStep(
+                    type="tool_calls",
+                    calls=[{"id": "2", "toolName": "run_command", "input": {"command": "echo hi"}}],
+                ),
+                AgentStep(type="assistant", content="fork stayed read-only"),
+            ]
+        ),
+        tools=create_default_tool_registry(),
+        messages=session.messages,
+        user_text="/audit",
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+        on_tool_result=lambda _name, output, _error: outputs.append(str(output)),
+    )
+    assert target.read_text(encoding="utf-8") == "before\n"
+    assert outputs
+    loaded = store.load(session.id)
+    assert loaded.messages[-1]["content"] == "fork stayed read-only"
+    assert not any(item.get("role") == "tool_result" for item in loaded.messages)

@@ -213,10 +213,10 @@ def main(argv: list[str] | None = None) -> int:
             print(report.format(), end="")
         return report.exit_code(args.fail_on)
     cwd = str(Path(args.cwd).resolve())
-    from microcode.commands.catalog import bind_commands, file_command_warnings
+    from microcode.commands.catalog import bind_commands, command_load_warnings
 
     bind_commands(cwd)
-    for warning in file_command_warnings():
+    for warning in command_load_warnings():
         print(warning, file=sys.stderr)
     tools = create_default_tool_registry()
     mcp = connect_mcp(cwd)
@@ -318,6 +318,9 @@ def _run_session(
             session.messages = stored
         messages = apply_system_message(list(session.messages), system)
         session.messages = messages
+        from microcode.skills.activation import bind_session_activation
+
+        bind_session_activation(session)
         if session.model_name and session.model_name != model_label(model):
             model, switch_message = apply_model_switch(model, tools, session.model_name)
             print(f"session model: {switch_message}", file=sys.stderr)

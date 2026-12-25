@@ -40,6 +40,7 @@ class Session:
     plan_only: bool = False
     plan_decision: str = ""
     plan: dict = field(default_factory=dict)
+    activated_skills: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -58,6 +59,7 @@ class Session:
             "plan_only": self.plan_only,
             "plan_decision": self.plan_decision,
             "plan": dict(self.plan),
+            "activated_skills": dict(self.activated_skills),
         }
 
     @classmethod
@@ -68,6 +70,14 @@ class Session:
         raw_checkpoints = data.get("checkpoints") or []
         raw_undone = data.get("undone") or []
         raw_usage = data.get("usage") or {}
+        raw_skills = data.get("activated_skills") or {}
+        activated_skills = {}
+        if isinstance(raw_skills, dict):
+            activated_skills = {
+                str(name): str(content or "")
+                for name, content in raw_skills.items()
+                if str(name).strip()
+            }
         return cls(
             id=str(data["id"]),
             cwd=str(data.get("cwd", "")),
@@ -86,6 +96,7 @@ class Session:
             plan_only=bool(data.get("plan_only")),
             plan_decision=str(data.get("plan_decision") or ""),
             plan=dict(data.get("plan") or {}) if isinstance(data.get("plan"), dict) else {},
+            activated_skills=activated_skills,
         )
 
 

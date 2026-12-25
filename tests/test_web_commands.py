@@ -110,7 +110,10 @@ def test_commands_endpoint_lists_file_and_skill_commands(tmp_path, monkeypatch: 
     (command_dir / "hello.md").write_text("Say hello to $ARGUMENTS\n", encoding="utf-8")
     skill_dir = tmp_path / ".microcode" / "skills" / "pytest"
     skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text("# Pytest\n\nRun tests with pytest -q.\n", encoding="utf-8")
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: pytest\n---\n# Pytest\n\nRun tests with pytest -q.\n",
+        encoding="utf-8",
+    )
     client = _live_client(create_app(str(tmp_path), mock=True))
 
     response = client.get("/api/commands")
@@ -450,6 +453,51 @@ def test_web_prompt_and_plan_task_store_constructed_user_text(
     _run_text(client, review_id, "/plan /review extra")
     assert _last_user_message(client, review_id) == "/review extra"
     assert client.get(f"/api/sessions/{review_id}").json()["plan_only"] is True
+
+
+def test_web_inline_and_fork_skill_commands_match_cli_shape(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _block_network(monkeypatch)
+    inline_dir = tmp_path / ".microcode" / "skills" / "pytest"
+    inline_dir.mkdir(parents=True)
+    (inline_dir / "SKILL.md").write_text(
+        "---\nname: pytest\nmode: inline\n---\n# Pytest\n\nRun tests with pytest -q.\n",
+        encoding="utf-8",
+    )
+    fork_dir = tmp_path / ".microcode" / "skills" / "audit"
+    fork_dir.mkdir(parents=True)
+    (fork_dir / "SKILL.md").write_text(
+        "---\nname: audit\nmode: fork\ncontext: none\n---\nReview the current change.\n",
+        encoding="utf-8",
+    )
+    client = _live_client(create_app(str(tmp_path), mock=True))
+
+    inline_id = _open_session(client)
+    _run_text(client, inline_id, "/pytest focus on cli")
+    inline_messages = client.get(f"/api/sessions/{inline_id}").json().get("messages") or []
+    inline_roles = [message.get("role") for message in inline_messages if message.get("role") != "system"]
+    assert inline_roles[:3] == ["user", "assistant_tool_call", "tool_result"]
+    assert inline_messages[-1]["role"] == "assistant"
+    user = next(message for message in inline_messages if message.get("role") == "user")
+    assert user["content"] == "/pytest focus on cli"
+    call = next(message for message in inline_messages if message.get("role") == "assistant_tool_call")
+    result = next(message for message in inline_messages if message.get("role") == "tool_result")
+    assert call["toolName"] == "load_skill"
+    assert call["toolUseId"] == result["toolUseId"]
+    assert "focus on cli" in str(result.get("content") or "")
+
+    fork_id = _open_session(client)
+    _run_text(client, fork_id, "/audit")
+    fork_messages = client.get(f"/api/sessions/{fork_id}").json().get("messages") or []
+    fork_turn = [message for message in fork_messages if message.get("role") != "system"]
+    assert fork_turn[0]["role"] == "user"
+    assert fork_turn[0]["content"] == "/audit"
+    assert fork_turn[-1]["role"] == "assistant"
+    assert not any(
+        message.get("role") == "assistant_tool_call" and message.get("toolName") == "load_skill"
+        for message in fork_turn
+    )
 
 
 def test_web_clear_switches_to_new_session(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:

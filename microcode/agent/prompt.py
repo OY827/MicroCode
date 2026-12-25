@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from microcode.agent.compact import COMPACT_HINT
 from microcode.memory.store import ProjectMemory
+from microcode.skills.loader import get_loader
 from microcode.workspace.init import load_init_markdown
-from microcode.workspace.skills import discover_skills, format_skill_catalog
+from microcode.workspace.skills import SkillSummary, format_skill_catalog
 
 
 def build_system_prompt(
@@ -21,7 +22,16 @@ def build_system_prompt(
     init = load_init_markdown(cwd)
     if init:
         text = f"{text.rstrip()}\n\n# Workspace init\n{init}"
-    catalog = format_skill_catalog(discover_skills(cwd))
+    catalog = format_skill_catalog(
+        [
+            SkillSummary(
+                name=skill.name,
+                description=skill.description,
+                path=str(skill.source_path) if skill.source_path is not None else "",
+            )
+            for skill in get_loader(cwd).catalog()
+        ]
+    )
     if catalog:
         text = f"{text.rstrip()}\n\n{catalog}"
     undiscovered = []

@@ -19,7 +19,8 @@ from microcode.context.manager import (
 from microcode.memory.store import ProjectMemory
 from microcode.model.config import auto_compact_threshold, manual_compact_threshold
 from microcode.model.usage import TokenAnchor, UsageLedger, estimate_context_tokens
-from microcode.tools.registry import ToolDefinition, ToolRegistry, ToolResult
+from microcode.tools import create_default_tool_registry
+from microcode.tools.registry import ToolContext, ToolDefinition, ToolRegistry, ToolResult
 from microcode.types import AgentStep, TokenUsage
 from microcode.workspace.init import INIT_RELATIVE
 
@@ -385,6 +386,48 @@ def test_layer2_rebuilds_summary_and_keeps_tool_pairs(monkeypatch, tmp_path: Pat
         assert heading in joined
 
 
+def test_recovery_includes_skill_loaded_by_load_skill(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("MICROCODE_CONTEXT_WINDOW", raising=False)
+    skill_dir = tmp_path / ".microcode" / "skills" / "demo"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: demo\n---\nDo the demo skill from disk.\n",
+        encoding="utf-8",
+    )
+    loaded = create_default_tool_registry().execute(
+        "load_skill",
+        {"name": "demo"},
+        ToolContext(cwd=str(tmp_path)),
+    )
+    assert loaded.ok
+    model = SummaryModel()
+    event = compact_context(
+        _long_history()
+        + [
+            {
+                "role": "assistant_tool_call",
+                "toolUseId": "skill-live",
+                "toolName": "load_skill",
+                "input": {"name": "demo"},
+            },
+            {
+                "role": "tool_result",
+                "toolUseId": "skill-live",
+                "toolName": "load_skill",
+                "content": loaded.output,
+            },
+        ],
+        model=model,
+        tools=_echo_tools(),
+        cwd=str(tmp_path),
+        transcript_path=".microcode/turns.jsonl",
+    )
+    rebuilt = str(event.messages[1]["content"])
+    assert "已激活的技能" in rebuilt
+    assert "demo" in rebuilt
+    assert "Do the demo skill from disk." in rebuilt
+
+
 def test_missing_summary_tag_uses_whole_output(monkeypatch) -> None:
     monkeypatch.delenv("MICROCODE_CONTEXT_WINDOW", raising=False)
     raw = "Primary Request and Intent\nplain summary without tags"
@@ -486,7 +529,10 @@ def test_prompt_still_injects_memory_init_skills_and_mcp(tmp_path: Path, monkeyp
     init_path.write_text("# Project conventions\n\nHow to test\npytest\n", encoding="utf-8")
     skill_dir = tmp_path / ".microcode" / "skills" / "demo"
     skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text("# Demo\n\nDo the demo skill.\n", encoding="utf-8")
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: demo\n---\n# Demo\n\nDo the demo skill.\n",
+        encoding="utf-8",
+    )
 
     class Tools:
         def undiscovered_mcp_names(self) -> list[str]:

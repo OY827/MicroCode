@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from microcode.commands.dispatch import resolve_command
-from microcode.commands.loader import render_file_prompt, render_skill_prompt
+from microcode.commands.loader import render_file_prompt
 from microcode.commands.parser import parse_command
 from microcode.commands.registry import CommandType
 
@@ -32,7 +32,7 @@ def expand_prompt_command(text: str) -> str:
     if command.name == "review":
         return build_review_prompt(args)
     if command.source == "skill":
-        return render_skill_prompt(command.template, args)
+        return text
     if command.template:
         return render_file_prompt(command.template, args)
     return text

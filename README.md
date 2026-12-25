@@ -76,7 +76,7 @@ microcode --readiness
 
 文件命令放在项目 `.microcode/commands/`，或用户目录 `$MICROCODE_HOME/commands/`（未设置时用 `~/.microcode/commands/`）。Markdown 会注册成 `PROMPT` 命令；`git/log.md` 对应 `/git:log`。项目级同名命令覆盖用户级。
 
-`.microcode/skills/<name>/SKILL.md` 会在启动和 `/skills reload` 时注册成 `/<name>`，类型同样是 `PROMPT`。`load_skill` 工具仍然可用。
+Skill 从项目 `.microcode/skills/` 和用户目录 `$MICROCODE_HOME/skills/`（未设置时用 `~/.microcode/skills/`）加载，项目级同名覆盖用户级。支持 `skill.yaml` + `prompt.md`、带 YAML frontmatter 的 `SKILL.md`，以及 Skill 目录下带 frontmatter 的单个 `.md`。启动、`/help`、补全、执行斜杠命令和 `/skills reload` 时会注册成 `/<name>`。`inline` 会把替换参数后的 SOP 作为配对的 `load_skill` 工具结果写入当前对话；`fork` 在独立对话中执行，只把最终文本交回主对话。`load_skill` 工具仍然可用，返回原文。
 
 ### 本地网页（可选）
 

@@ -32,10 +32,9 @@ def render_file_prompt(template: str, arguments: str) -> str:
 
 
 def render_skill_prompt(content: str, arguments: str) -> str:
-    extra = arguments.strip()
-    if extra:
-        return content.rstrip() + "\n\n" + extra
-    return content
+    from microcode.skills.parser import substitute_arguments
+
+    return substitute_arguments(content, arguments)
 
 
 def load_file_commands(root: Path, *, source: str) -> tuple[list[Command], list[str]]:

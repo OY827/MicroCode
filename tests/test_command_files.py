@@ -1,7 +1,9 @@
+import threading
+import time
 from pathlib import Path
 
 from microcode.app.repl import apply_local_command
-from microcode.commands.catalog import bind_commands
+from microcode.commands.catalog import bind_commands, ensure_commands, refresh_file_commands
 from microcode.commands.loader import render_file_prompt
 from microcode.commands.registry import CommandType
 from microcode.commands.review import expand_prompt_command
@@ -103,3 +105,100 @@ def test_file_command_cannot_override_builtin_review(tmp_path: Path, monkeypatch
         cwd=str(tmp_path),
     )
     assert "Skipped /review from project_file" in detail.output
+
+
+def test_failed_replace_restores_previous_file_command(tmp_path: Path, monkeypatch) -> None:
+    user_home = tmp_path / "user-home"
+    monkeypatch.setenv("MICROCODE_HOME", str(user_home))
+    _write_command(user_home / "commands", "hello.md", "User hello $ARGUMENTS\n")
+    registry = bind_commands(str(tmp_path))
+    hello = registry.find("hello")
+    assert hello is not None
+    assert hello.source == "user_file"
+
+    _write_command(
+        tmp_path / ".microcode" / "commands",
+        "hello.md",
+        "---\naliases: [help]\n---\nProject hello $ARGUMENTS\n",
+    )
+    registry = bind_commands(str(tmp_path))
+    restored = registry.find("hello")
+    assert restored is not None
+    assert restored.source == "user_file"
+    assert "User hello" in restored.template
+    listed = apply_local_command(
+        "/help",
+        model=object(),
+        tools=ToolRegistry([]),
+        messages=[],
+        cwd=str(tmp_path),
+    )
+    assert "Skipped /hello from project_file" in listed.output
+
+
+def test_deleted_file_command_restores_skill_without_reload(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("MICROCODE_HOME", str(tmp_path / "user-home"))
+    skill_dir = tmp_path / ".microcode" / "skills" / "hello"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: hello\n---\nSay hello from the skill.\n",
+        encoding="utf-8",
+    )
+    command_path = _write_command(
+        tmp_path / ".microcode" / "commands",
+        "hello.md",
+        "Project hello $ARGUMENTS\n",
+    )
+    registry = bind_commands(str(tmp_path))
+    hello = registry.find("hello")
+    assert hello is not None
+    assert hello.source == "project_file"
+
+    command_path.unlink()
+    listed = apply_local_command(
+        "/help",
+        model=object(),
+        tools=ToolRegistry([]),
+        messages=[],
+        cwd=str(tmp_path),
+    )
+    restored = ensure_commands(str(tmp_path)).find("hello")
+    assert restored is not None
+    assert restored.source == "skill"
+    assert "/hello" in listed.output
+
+
+def test_refresh_waits_instead_of_dropping_file_commands(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("MICROCODE_HOME", str(tmp_path / "user-home"))
+    _write_command(tmp_path / ".microcode" / "commands", "hello.md", "Project hello $ARGUMENTS\n")
+    bind_commands(str(tmp_path))
+
+    started = threading.Event()
+    release = threading.Event()
+    original = refresh_file_commands.__globals__["load_file_commands"]
+
+    def slow_load(root, *, source: str):
+        started.set()
+        release.wait(timeout=2)
+        return original(root, source=source)
+
+    monkeypatch.setattr("microcode.commands.catalog.load_file_commands", slow_load)
+
+    worker = threading.Thread(target=lambda: refresh_file_commands(str(tmp_path)))
+    worker.start()
+    assert started.wait(timeout=2)
+
+    seen: list[str | None] = []
+
+    def reader() -> None:
+        command = ensure_commands(str(tmp_path)).find("hello")
+        seen.append(None if command is None else command.source)
+
+    reader_thread = threading.Thread(target=reader)
+    reader_thread.start()
+    time.sleep(0.05)
+    assert reader_thread.is_alive()
+    release.set()
+    worker.join(timeout=2)
+    reader_thread.join(timeout=2)
+    assert seen == ["project_file"]
