@@ -290,6 +290,22 @@ def submit_line(ctx: TuiContext, state: ScreenState, text: str, rerender: Callab
     _remember_history(state, stripped)
     local_name = handle_local_command(stripped)
     if local_name == "exit":
+        apply_local_command(
+            stripped,
+            model=ctx.model,
+            tools=ctx.tools,
+            messages=ctx.messages,
+            cwd=ctx.cwd,
+            session=ctx.session,
+            store=ctx.store,
+            memory=ctx.memory,
+            system_prompt=ctx.system_prompt,
+            mcp_status=ctx.mcp_status,
+            permissions=ctx.permissions,
+            todos=ctx.todos,
+            jobs=ctx.jobs,
+            usage=ctx.usage,
+        )
         return True
     state.push("user", stripped)
 
@@ -555,6 +571,9 @@ def _tool_callbacks(state: ScreenState, rerender: Callable[[], None]) -> dict:
             rerender()
         elif kind == "stop" and event.get("reason"):
             state.status = f"Stopped: {event['reason']}"
+            rerender()
+        elif kind == "hook" and event.get("text"):
+            state.push("progress", str(event["text"]))
             rerender()
 
     return {

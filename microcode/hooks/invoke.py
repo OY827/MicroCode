@@ -1,0 +1,108 @@
+from __future__ import annotations
+
+from typing import Any
+
+from microcode.hooks.runtime import current_runtime, fire, get_runtime, reject_tool
+from microcode.tools.registry import ToolContext, ToolRegistry, ToolResult
+
+WRITE_TOOLS = {
+    "write_file",
+    "edit_file",
+    "patch_file",
+    "batch_copy",
+    "batch_move",
+    "batch_delete",
+}
+
+
+def invoke_tool(
+    tools: ToolRegistry,
+    tool_name: str,
+    input_data: Any,
+    context: ToolContext,
+    *,
+    plan_only: bool = False,
+) -> ToolResult:
+    catalog = tools.mcp_catalog
+    if catalog is not None and catalog.is_hidden(tool_name):
+        return ToolResult(ok=False, output=f"MCP tool {tool_name} is not discovered")
+    if tools.find(tool_name) is None:
+        return ToolResult(ok=False, output=f"Unknown tool: {tool_name}")
+
+    args = input_data if isinstance(input_data, dict) else {}
+    blocked = _blocked_before_hooks(tool_name, args, context, plan_only=plan_only)
+    if blocked is not None:
+        return blocked
+
+    runtime = current_runtime() or get_runtime(context.cwd)
+    runtime.tape = context.tape
+    runtime.tools = tools
+    runtime.permissions = context.permissions
+    runtime.permission_mode = context.permission_mode
+    runtime.plan_only = plan_only
+    runtime.model = context.model
+    rejected = reject_tool(tool_name, args, runtime)
+    if rejected:
+        return ToolResult(ok=False, output=rejected)
+
+    result = tools.execute(tool_name, input_data, context)
+    fire(
+        "post_tool_use",
+        cwd=context.cwd,
+        runtime=runtime,
+        tool_name=tool_name,
+        tool_args=args,
+        error="" if result.ok else result.output,
+    )
+    if result.ok and tool_name in WRITE_TOOLS:
+        fire(
+            "file_change",
+            cwd=context.cwd,
+            runtime=runtime,
+            tool_name=tool_name,
+            tool_args=args,
+            file_path=str(args.get("path") or args.get("destination") or ""),
+        )
+    return result
+
+
+def _blocked_before_hooks(
+    tool_name: str,
+    args: dict,
+    context: ToolContext,
+    *,
+    plan_only: bool,
+) -> ToolResult | None:
+    from microcode.session.permissions import normalize_permission_mode, tool_subject
+    from microcode.tools.task import READ_ONLY_TOOLS
+
+    if plan_only and tool_name not in READ_ONLY_TOOLS:
+        from microcode.session.plan import blocked_plan_output
+
+        return ToolResult(
+            ok=False,
+            output=blocked_plan_output({"toolName": tool_name, "input": args}),
+        )
+    if normalize_permission_mode(context.permission_mode) == "read" and tool_name not in READ_ONLY_TOOLS:
+        return ToolResult(ok=False, output=f"Read-only mode: {tool_name} blocked this session.")
+    if context.permissions is None:
+        return None
+    kind, key = _permission_target(tool_name, args)
+    if not key:
+        return None
+    decided_tool, subject = tool_subject(kind, key, tool_name)
+    decided = context.permissions.decide(decided_tool, subject)
+    if decided.error:
+        return ToolResult(ok=False, output=decided.error)
+    if decided.effect == "deny":
+        return ToolResult(ok=False, output=f"Permission denied by {decided.layer} rule")
+    return None
+
+
+def _permission_target(tool_name: str, args: dict) -> tuple[str, str]:
+    if tool_name in WRITE_TOOLS:
+        path = str(args.get("path") or args.get("destination") or "")
+        return "write", path
+    if tool_name == "run_command":
+        return "command", str(args.get("command") or "")
+    return "command", ""

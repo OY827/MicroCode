@@ -31,6 +31,14 @@ from microcode.model.messages import (
     to_langchain_messages,
     tool_call_transcript,
 )
+from microcode.hooks.invoke import invoke_tool
+from microcode.hooks.runtime import (
+    fire,
+    get_runtime,
+    messages_with_hook_prompts,
+    pop_runtime,
+    push_runtime,
+)
 from microcode.tools.registry import ToolContext, ToolRegistry, ToolResult
 from microcode.agent.tape import TurnTape, elapsed_ms
 from microcode.types import AgentEvent, ChatMessage, ModelAdapter, ToolCall
@@ -197,33 +205,51 @@ async def arun_graph_turn(
     user_text = _last_user_text(messages)
     if user_text:
         emit_event(on_event, {"type": "user_message", "text": user_text})
-    # One serial tool call is one step, so the cap covers a batch rather than a single tools node.
-    limit = max(max_steps * 32 + 32, 100)
-    if thread_id:
-        from microcode.session.graph_store import open_graph_saver
+    runtime = get_runtime(cwd)
+    runtime.model = model
+    runtime.tools = tools
+    runtime.permissions = permissions
+    runtime.permission_mode = permission_mode
+    runtime.plan_only = plan_only
+    runtime.tape = tape
+    runtime.on_event = on_event
+    runtime.on_approve = on_approve
+    runtime.on_revise_write = on_revise_write
+    runtime.on_ask_user = on_ask_user
+    runtime.on_write_preview = on_write_preview
+    push_runtime(runtime)
+    fire("turn_start", cwd=cwd, runtime=runtime)
+    try:
+        # One serial tool call is one step, so the cap covers a batch rather than a single tools node.
+        limit = max(max_steps * 32 + 32, 100)
+        if thread_id:
+            from microcode.session.graph_store import open_graph_saver
 
-        with open_graph_saver(cwd) as saver:
-            app = compile_turn_graph(**kwargs, checkpointer=saver)
-            config = {"configurable": {"thread_id": thread_id}, "recursion_limit": limit}
-            final = await _finish_paused_turn(app, config, messages)
-            if final is None:
-                final = await app.ainvoke(await _aresume_input(app, config, messages), config=config)
-            return chat_messages_from_langchain(list(final["messages"]))
+            with open_graph_saver(cwd) as saver:
+                app = compile_turn_graph(**kwargs, checkpointer=saver)
+                config = {"configurable": {"thread_id": thread_id}, "recursion_limit": limit}
+                final = await _finish_paused_turn(app, config, messages)
+                if final is None:
+                    final = await app.ainvoke(await _aresume_input(app, config, messages), config=config)
+                return chat_messages_from_langchain(list(final["messages"]))
 
-    app = compile_turn_graph(**kwargs)
-    final = await app.ainvoke(
-        {
-            "messages": to_langchain_messages(messages),
-            "step": 0,
-            "pending": [],
-            "route": "model",
-            "outputs": None,
-            "batch": [],
-            "held": [],
-        },
-        config={"recursion_limit": limit},
-    )
-    return chat_messages_from_langchain(list(final["messages"]))
+        app = compile_turn_graph(**kwargs)
+        final = await app.ainvoke(
+            {
+                "messages": to_langchain_messages(messages),
+                "step": 0,
+                "pending": [],
+                "route": "model",
+                "outputs": None,
+                "batch": [],
+                "held": [],
+            },
+            config={"recursion_limit": limit},
+        )
+        return chat_messages_from_langchain(list(final["messages"]))
+    finally:
+        fire("turn_end", cwd=cwd, runtime=runtime)
+        pop_runtime()
 
 
 async def _finish_paused_turn(app: Any, config: dict, messages: list[ChatMessage]) -> dict | None:
@@ -459,6 +485,8 @@ def compile_turn_graph(
             on_compact(report)
         if report.compacted and tape is not None:
             tape.record_compact(report.summary())
+        if report.compacted:
+            fire("compact", cwd=cwd, message=report.summary())
         replaced = compacted != current
 
         box["streamed"] = False
@@ -485,13 +513,16 @@ def compile_turn_graph(
             try:
                 wants_text = on_text_delta is not None or on_event is not None
                 wants_thinking = on_event is not None
+                fire("pre_send", cwd=cwd)
+                send_messages = messages_with_hook_prompts(compacted, cwd)
                 next_step = await _ainvoke_model(
                     model,
-                    compacted,
+                    send_messages,
                     on_text_delta=emit_delta if wants_text else None,
                     on_thinking_delta=emit_thinking_delta if wants_thinking else None,
                     cancel=cancel,
                 )
+                fire("post_receive", cwd=cwd, message=getattr(next_step, "content", "") or "")
                 if tape is not None:
                     tape.record_model(
                         model=model_label(model),
@@ -536,10 +567,13 @@ def compile_turn_graph(
                         on_compact(report)
                     if report.compacted and tape is not None:
                         tape.record_compact(report.summary())
+                    if report.compacted:
+                        fire("compact", cwd=cwd, message=report.summary())
                     box["streamed"] = False
                     box["thinking_streamed"] = False
                     started = time.perf_counter()
                     continue
+                fire("error", cwd=cwd, error=str(error))
                 fallback = f"Model API error ({type(error).__name__}): {error}"
                 if tape is not None:
                     tape.record_stop("api_error", detail=type(error).__name__, duration_ms=elapsed_ms(started))
@@ -661,10 +695,16 @@ def compile_turn_graph(
             )
             return _after_serial_call(state, call, result, rest)
         try:
-            produced = await asyncio.to_thread(
+            result = await asyncio.to_thread(
                 run_cancellable,
                 cancel,
-                lambda: _invoke_tool_node(tools.node(), [call], tool_context(call), parallel=False),
+                lambda: invoke_tool(
+                    tools,
+                    call["toolName"],
+                    call["input"],
+                    tool_context(call),
+                    plan_only=plan_only,
+                ),
             )
         except (KeyboardInterrupt, TurnCancelled):
             updated = _interrupt_calls(
@@ -676,6 +716,7 @@ def compile_turn_graph(
             emit_stop("cancelled")
             return _message_update(updated, step=state["step"], route="end", pending=[])
         except Exception as error:
+            fire("error", cwd=cwd, error=str(error), tool_name=call["toolName"])
             result = ToolResult(ok=False, output=f"{call['toolName']} error: {error}")
             _record_tool(
                 call,
@@ -693,9 +734,6 @@ def compile_turn_graph(
                 }
             )
             return _after_serial_call(state, call, result, rest)
-        message = produced[-1]
-        text = message.content if isinstance(getattr(message, "content", ""), str) else str(message.content)
-        result = ToolResult(ok=getattr(message, "status", None) != "error", output=text)
         _record_tool(
             call,
             result,
@@ -786,10 +824,16 @@ def compile_turn_graph(
                 ]
             }
         try:
-            produced = await asyncio.to_thread(
+            result = await asyncio.to_thread(
                 run_cancellable,
                 cancel,
-                lambda: _invoke_tool_node(tools.node(), [call], tool_context(call), parallel=False),
+                lambda: invoke_tool(
+                    tools,
+                    call["toolName"],
+                    call["input"],
+                    tool_context(call),
+                    plan_only=plan_only,
+                ),
             )
         except (KeyboardInterrupt, TurnCancelled):
             return {
@@ -817,15 +861,13 @@ def compile_turn_graph(
                     }
                 ]
             }
-        message = produced[-1]
-        text = message.content if isinstance(getattr(message, "content", ""), str) else str(message.content)
         return {
             "outputs": [
                 {
                     "index": state["index"],
                     "call": call,
-                    "output": text,
-                    "ok": getattr(message, "status", None) != "error",
+                    "output": result.output,
+                    "ok": result.ok,
                     "interrupted": False,
                     "duration_ms": elapsed_ms(started),
                 }

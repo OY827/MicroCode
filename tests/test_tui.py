@@ -92,7 +92,7 @@ def test_matching_slash_commands_filters_prefix() -> None:
     names = [command.name for command in matching_slash_commands("/he")]
     assert "/help" in names
     alias_names = [command.name for command in matching_slash_commands("/h")]
-    assert alias_names == ["/help"]
+    assert alias_names == ["/help", "/hooks"]
     assert matching_slash_commands("/help extra") == []
     assert matching_slash_commands("help") == []
     assert len(matching_slash_commands("/")) <= 8

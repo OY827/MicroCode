@@ -78,6 +78,8 @@ microcode --readiness
 
 Skill 从项目 `.microcode/skills/` 和用户目录 `$MICROCODE_HOME/skills/`（未设置时用 `~/.microcode/skills/`）加载，项目级同名覆盖用户级。支持 `skill.yaml` + `prompt.md`、带 YAML frontmatter 的 `SKILL.md`，以及 Skill 目录下带 frontmatter 的单个 `.md`。启动、`/help`、补全、执行斜杠命令和 `/skills reload` 时会注册成 `/<name>`。`inline` 会把替换参数后的 SOP 作为配对的 `load_skill` 工具结果写入当前对话；`fork` 在独立对话中执行，只把最终文本交回主对话。`load_skill` 工具仍然可用，返回原文。
 
+Hook 从三份文件追加合并：用户级 `$MICROCODE_HOME/hooks.yaml`（未设置时用 `~/.microcode/hooks.yaml`）、项目级 `.microcode/hooks.yaml`、本地级 `.microcode/hooks.local.yaml`。同名 `id` 由后加载的文件覆盖。`/hooks` 列出当前生效规则，`/hooks reload` 强制重读。`pre_tool_use` 可以拒绝一次工具调用；Hook 只能追加拒绝，不能代替审批。
+
 ### 本地网页（可选）
 
 网页是另加的界面，不替换命令行。安装 `.[web]` 后：

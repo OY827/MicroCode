@@ -123,6 +123,14 @@ class ToolContext:
             return True
         if self.on_approve is None:
             return True
+        from microcode.hooks.runtime import fire
+
+        fire(
+            "permission_request",
+            cwd=self.cwd,
+            tool_name=tool or "",
+            message=summary,
+        )
         started = time.perf_counter()
         with self._timeout_wait():
             if self.cancel is not None:
@@ -173,6 +181,15 @@ class ToolContext:
             return proposed
         if mode == "yes":
             return proposed
+        from microcode.hooks.runtime import fire
+
+        fire(
+            "permission_request",
+            cwd=self.cwd,
+            tool_name=tool or "",
+            file_path=path,
+            message=f"Write {path}?",
+        )
         started = time.perf_counter()
         with self._timeout_wait():
             if self.cancel is not None:

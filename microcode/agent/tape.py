@@ -162,6 +162,27 @@ class TurnTape:
     def record_compact(self, summary: str) -> None:
         self._append({"kind": "compact", "summary": clip_text(summary)})
 
+    def record_hook(
+        self,
+        *,
+        hook_id: str,
+        event: str,
+        ok: bool,
+        rejected: bool = False,
+        output: str = "",
+        duration_ms: int | None = None,
+    ) -> None:
+        payload: dict[str, Any] = {
+            "kind": "hook",
+            "id": hook_id,
+            "event": event,
+            "ok": bool(ok),
+            "rejected": bool(rejected),
+            "output": clip_text(output),
+        }
+        _put_duration(payload, duration_ms)
+        self._append(payload)
+
     def _append(self, payload: dict[str, Any]) -> None:
         record: dict[str, Any] = {
             "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -228,6 +249,9 @@ def _step_label(record: dict[str, Any]) -> str:
         return f"wait {record.get('reason', '')}{turn}"
     if kind == "stop":
         return f"stop {record.get('reason', '')}{turn}"
+    if kind == "hook":
+        flag = "ok" if record.get("ok") else "error"
+        return f"hook {record.get('id', '?')} {record.get('event', '')} [{flag}]{turn}"
     return f"{kind}{turn}"
 
 

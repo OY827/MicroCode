@@ -159,6 +159,91 @@ def test_status_readiness_compact_run_without_model(tmp_path, monkeypatch: pytes
     assert stored["messages"] == []
 
 
+def test_web_hooks_command_lists_same_ids_as_cli(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    _forbid_model(monkeypatch)
+    hooks_dir = tmp_path / ".microcode"
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    (hooks_dir / "hooks.yaml").write_text(
+        "hooks:\n  - id: boot\n    event: session_start\n    action:\n      type: prompt\n      message: hello from hook\n",
+        encoding="utf-8",
+    )
+    client = _live_client(create_app(str(tmp_path), mock=True))
+    session_id = _open_session(client)
+
+    events = _run_text(client, session_id, "/hooks")
+    text = _tokens(events)
+    assert "boot" in text
+    assert events[-1]["event"] == "done"
+
+    from microcode.app.repl import apply_local_command
+    from microcode.model.mock import MockModelAdapter
+    from microcode.tools import create_default_tool_registry
+
+    cli = apply_local_command(
+        "/hooks",
+        model=MockModelAdapter(),
+        tools=create_default_tool_registry(),
+        messages=[{"role": "system", "content": "sys"}],
+        cwd=str(tmp_path),
+    )
+    assert "boot" in cli.output
+
+
+def test_web_shutdown_fires_session_end(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    hooks_dir = tmp_path / ".microcode"
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    marker = (tmp_path / "session-end.txt").as_posix()
+    python = Path(sys.executable).as_posix()
+    (hooks_dir / "hooks.yaml").write_text(
+        "hooks:\n"
+        "  - id: end-probe\n"
+        "    event: session_end\n"
+        "    action:\n"
+        "      type: command\n"
+        f"      command: '\"{python}\" -c \"from pathlib import Path; Path(r\\\"{marker}\\\").write_text(\\\"end\\\")\"'\n",
+        encoding="utf-8",
+    )
+    client = _live_client(create_app(str(tmp_path), mock=True))
+    _open_session(client)
+    client.__exit__(None, None, None)
+    assert (tmp_path / "session-end.txt").read_text(encoding="utf-8") == "end"
+
+
+def test_web_session_start_prompt_enters_model_system(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _block_network(monkeypatch)
+    hooks_dir = tmp_path / ".microcode"
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    (hooks_dir / "hooks.yaml").write_text(
+        "hooks:\n  - id: boot\n    event: session_start\n    action:\n      type: prompt\n      message: hello from hook\n",
+        encoding="utf-8",
+    )
+    captured: list[list] = []
+    from microcode.model.mock import MockModelAdapter
+
+    original = MockModelAdapter.next
+
+    def capturing(self, messages, on_text_delta=None, on_thinking_delta=None):
+        captured.append(list(messages))
+        return original(self, messages, on_text_delta=on_text_delta, on_thinking_delta=on_thinking_delta)
+
+    monkeypatch.setattr(MockModelAdapter, "next", capturing)
+    client = _live_client(create_app(str(tmp_path), mock=True))
+    session_id = _open_session(client)
+    _run_text(client, session_id, "list files")
+    assert captured
+    system = str(captured[0][0].get("content") or "")
+    assert "<hook-notification>" in system
+    assert "hello from hook" in system
+    stored = json.loads(
+        (tmp_path / ".microcode" / "sessions" / f"{session_id}.json").read_text(encoding="utf-8")
+    )
+    assert all("hello from hook" not in str(item.get("content") or "") for item in stored["messages"])
+
+
 def test_unknown_slash_returns_400_with_command_name(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
     _forbid_model(monkeypatch)

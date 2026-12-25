@@ -115,9 +115,13 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
         bundle = connect_mcp(root)
         app.state.mcp = bundle
         app.state.mcp_status = bundle.format_status()
+        from microcode.hooks.runtime import shutdown_hooks, start_process_hooks
+
+        start_process_hooks(root)
         try:
             yield
         finally:
+            shutdown_hooks(root)
             bundle.close()
 
     app = FastAPI(title="microcode-web", lifespan=lifespan)
@@ -208,6 +212,9 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
         store = SessionStore(root)
         session = store.create(root)
         store.save(session)
+        from microcode.hooks.runtime import start_session_hooks
+
+        start_session_hooks(session)
         return public_session(session, include_messages=True)
 
     @app.get("/api/sessions")
@@ -269,7 +276,8 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
     @app.delete("/api/sessions/{session_id}", response_model=None)
     def delete_session(session_id: str) -> dict | JSONResponse:
         store = SessionStore(root)
-        if open_session(store, session_id) is None:
+        existing = open_session(store, session_id)
+        if existing is None:
             return JSONResponse(
                 status_code=404,
                 content={"error": f"Session not found: {session_id}"},
@@ -280,6 +288,9 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
                     status_code=409,
                     content={"error": f"Turn already running for {session_id}"},
                 )
+            from microcode.hooks.runtime import end_session_hooks
+
+            end_session_hooks(existing)
             if not store.delete(session_id):
                 return JSONResponse(
                     status_code=404,

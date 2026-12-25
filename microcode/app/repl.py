@@ -131,6 +131,9 @@ def _handle_clear_command(
 ) -> LocalCommandResult:
     if store is None:
         return LocalCommandResult(handled=True, output="No session store.")
+    from microcode.hooks.runtime import end_session_hooks, start_session_hooks
+
+    end_session_hooks(session)
     _save_current_session(session, store, messages)
     fresh = create_fresh_session(
         store,
@@ -139,6 +142,7 @@ def _handle_clear_command(
         system_prompt=system_prompt,
         model_name=model_name,
     )
+    start_session_hooks(fresh)
     previous = session.id if session is not None else "(none)"
     return _switch_result(fresh, f"session: {fresh.id}\nprevious: {previous}")
 
@@ -186,8 +190,12 @@ def _handle_session_command(
         target = resolve_session_ref(store, rest)
         if target is None:
             return LocalCommandResult(handled=True, output=f"Session not found: {rest}")
+        from microcode.hooks.runtime import end_session_hooks, start_session_hooks
+
+        end_session_hooks(session)
         _save_current_session(session, store, messages)
         store.save(target)
+        start_session_hooks(target)
         return _switch_result(target, f"session: resumed {target.id}")
     if action == "delete":
         if not rest:
@@ -196,6 +204,10 @@ def _handle_session_command(
         if target is None:
             return LocalCommandResult(handled=True, output=f"Session not found: {rest}")
         deleting_current = session is not None and target.id == session.id
+        if deleting_current:
+            from microcode.hooks.runtime import end_session_hooks
+
+            end_session_hooks(session)
         if not deleting_current:
             _save_current_session(session, store, messages)
         if not store.delete(target.id):
@@ -210,6 +222,9 @@ def _handle_session_command(
             model_name=model_name,
             avoid_id=target.id,
         )
+        from microcode.hooks.runtime import start_session_hooks
+
+        start_session_hooks(fresh)
         return _switch_result(fresh, f"deleted: {target.id}\nsession: {fresh.id}")
     return LocalCommandResult(
         handled=True,
@@ -338,6 +353,10 @@ def apply_local_command(
     from microcode.commands.catalog import ensure_commands
 
     bind_session_activation(session)
+    if session is not None:
+        from microcode.hooks.runtime import bind_session_hooks
+
+        bind_session_hooks(session)
     ensure_commands(cwd)
     command = resolve_command(text)
     if command is not None and command.type == CommandType.PROMPT:
@@ -352,7 +371,13 @@ def apply_local_command(
         text = command.slash_name + (f" {args}" if args else "")
     if permissions is not None and session is not None:
         permissions.bind_session(session, store)
+    from microcode.hooks.runtime import fire
+
+    fire("command_execute", cwd=cwd, command_name=local, message=text)
     if local == "exit":
+        from microcode.hooks.runtime import end_session_hooks
+
+        end_session_hooks(session)
         return LocalCommandResult(handled=True, exit=True, output="bye")
     current = list(messages)
     current_model = model
@@ -521,6 +546,8 @@ def apply_local_command(
                 store.save_snapshot(session, current)
             else:
                 session.messages = current
+        if report.compacted:
+            fire("compact", cwd=cwd, message=report.summary())
         return LocalCommandResult(handled=True, output=report.summary(), messages=current)
     if local == "memory":
         if memory is None:
@@ -556,6 +583,10 @@ def apply_local_command(
             handled=True,
             output=_handle_skills_command(text, cwd, current),
         )
+    if local == "hooks":
+        from microcode.hooks.runtime import handle_hooks_command
+
+        return LocalCommandResult(handled=True, output=handle_hooks_command(text, cwd))
     if local == "mcp":
         return LocalCommandResult(
             handled=True,
@@ -635,6 +666,10 @@ def run_user_turn(
     if permissions is not None and session is not None:
         permissions.bind_session(session, store)
     bind_session_activation(session)
+    if session is not None:
+        from microcode.hooks.runtime import start_session_hooks
+
+        start_session_hooks(session, on_event=on_event)
     next_messages, turn_start, tape, current_checkpoint = _prepare_user_turn(
         model=model,
         messages=messages,
@@ -750,6 +785,10 @@ async def arun_user_turn(
     """Async counterpart of run_user_turn for the web event loop."""
 
     bind_session_activation(session)
+    if session is not None:
+        from microcode.hooks.runtime import start_session_hooks
+
+        start_session_hooks(session, on_event=on_event)
     next_messages, turn_start, tape, current_checkpoint = _prepare_user_turn(
         model=model,
         messages=messages,
@@ -930,6 +969,9 @@ def _finish_user_turn(
 
             session.plan = build_plan(next_messages[turn_start:])
             session.plan_decision = ""
+        from microcode.hooks.runtime import persist_once_hooks
+
+        persist_once_hooks(session)
         if store is not None:
             store.save(session)
     return next_messages

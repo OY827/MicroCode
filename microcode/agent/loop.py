@@ -16,6 +16,8 @@ from microcode.agent.compact import (
 from microcode.context.manager import resolve_compact_runtime
 from microcode.agent.tape import TurnTape, elapsed_ms
 from microcode.model.factory import model_label
+from microcode.hooks.invoke import invoke_tool
+from microcode.hooks.runtime import fire, get_runtime, messages_with_hook_prompts, pop_runtime, push_runtime
 from microcode.tools.registry import ToolContext, ToolRegistry
 from microcode.model.messages import assistant_transcript, calls_carrying_thinking, tool_call_transcript
 from microcode.types import ChatMessage, ModelAdapter, ToolCall
@@ -105,6 +107,83 @@ def run_agent_turn(
         )
 
     current_messages = list(messages)
+    runtime = get_runtime(cwd)
+    runtime.model = model
+    runtime.tools = tools
+    runtime.permissions = permissions
+    runtime.permission_mode = permission_mode
+    runtime.plan_only = plan_only
+    runtime.tape = tape
+    runtime.on_event = on_event
+    runtime.on_approve = on_approve
+    runtime.on_revise_write = on_revise_write
+    runtime.on_ask_user = on_ask_user
+    runtime.on_write_preview = on_write_preview
+    push_runtime(runtime)
+    fire("turn_start", cwd=cwd, runtime=runtime)
+    try:
+        return _run_loop_body(
+            model=model,
+            tools=tools,
+            current_messages=current_messages,
+            cwd=cwd,
+            max_steps=max_steps,
+            on_tool_start=on_tool_start,
+            on_tool_result=on_tool_result,
+            on_assistant_message=on_assistant_message,
+            on_text_delta=on_text_delta,
+            on_write_preview=on_write_preview,
+            on_approve=on_approve,
+            on_revise_write=on_revise_write,
+            on_ask_user=on_ask_user,
+            checkpoint=checkpoint,
+            compact_max_chars=compact_max_chars,
+            on_compact=on_compact,
+            permissions=permissions,
+            todos=todos,
+            jobs=jobs,
+            usage=usage,
+            permission_mode=permission_mode,
+            tape=tape,
+            plan_only=plan_only,
+            replacement_state=replacement_state,
+            recovery_state=recovery_state,
+            compact_breaker=compact_breaker,
+        )
+    finally:
+        fire("turn_end", cwd=cwd, runtime=runtime)
+        pop_runtime()
+
+
+def _run_loop_body(
+    *,
+    model,
+    tools,
+    current_messages,
+    cwd,
+    max_steps,
+    on_tool_start,
+    on_tool_result,
+    on_assistant_message,
+    on_text_delta,
+    on_write_preview,
+    on_approve,
+    on_revise_write,
+    on_ask_user,
+    checkpoint,
+    compact_max_chars,
+    on_compact,
+    permissions,
+    todos,
+    jobs,
+    usage,
+    permission_mode,
+    tape,
+    plan_only,
+    replacement_state,
+    recovery_state,
+    compact_breaker,
+):
     max_chars = compact_limit() if compact_max_chars is None else compact_max_chars
     turn_replacement, turn_recovery, turn_breaker = resolve_compact_runtime(
         usage,
@@ -129,6 +208,8 @@ def run_agent_turn(
             on_compact(report)
         if report.compacted and tape is not None:
             tape.record_compact(report.summary())
+        if report.compacted:
+            fire("compact", cwd=cwd, message=report.summary())
 
         streamed = False
 
@@ -145,7 +226,10 @@ def run_agent_turn(
         overflow_retried = False
         while next_step is None:
             try:
-                next_step = model.next(current_messages, on_text_delta=emit_delta if on_text_delta else None)
+                fire("pre_send", cwd=cwd)
+                send_messages = messages_with_hook_prompts(current_messages, cwd)
+                next_step = model.next(send_messages, on_text_delta=emit_delta if on_text_delta else None)
+                fire("post_receive", cwd=cwd, message=getattr(next_step, "content", "") or "")
                 if tape is not None:
                     tape.record_model(
                         model=model_label(model),
@@ -186,9 +270,12 @@ def run_agent_turn(
                         on_compact(report)
                     if report.compacted and tape is not None:
                         tape.record_compact(report.summary())
+                    if report.compacted:
+                        fire("compact", cwd=cwd, message=report.summary())
                     streamed = False
                     started = time.perf_counter()
                     continue
+                fire("error", cwd=cwd, error=str(error))
                 fallback = f"Model API error ({type(error).__name__}): {error}"
                 if tape is not None:
                     tape.record_stop("api_error", detail=type(error).__name__, duration_ms=elapsed_ms(started))
@@ -211,7 +298,8 @@ def run_agent_turn(
             try:
                 if on_tool_start:
                     on_tool_start(call["toolName"], call["input"])
-                result = tools.execute(
+                result = invoke_tool(
+                    tools,
                     call["toolName"],
                     call["input"],
                     ToolContext(
@@ -230,6 +318,7 @@ def run_agent_turn(
                         on_tool_result=on_tool_result,
                         tape=tape,
                     ),
+                    plan_only=plan_only,
                 )
             except KeyboardInterrupt:
                 return _interrupt_turn(

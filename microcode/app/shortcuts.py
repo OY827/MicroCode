@@ -173,7 +173,26 @@ def execute_tool_shortcut(
         permissions.bind_session(session, store)
     permission_mode = session.permission_mode if session is not None else "ask"
     started = time.perf_counter()
-    result = tools.execute(
+    from microcode.hooks.runtime import fire
+    from microcode.hooks.invoke import invoke_tool
+
+    command_name = {
+        "list_files": "ls",
+        "file_tree": "tree",
+        "grep_files": "grep",
+        "read_file": "read",
+        "write_file": "write",
+        "edit_file": "edit",
+        "patch_file": "patch",
+        "batch_copy": "copy",
+        "batch_move": "move",
+        "batch_delete": "delete",
+        "run_command": "cmd",
+        "git": "git",
+    }.get(shortcut.tool_name, shortcut.tool_name)
+    fire("command_execute", cwd=cwd, command_name=command_name, message=command_name)
+    result = invoke_tool(
+        tools,
         shortcut.tool_name,
         shortcut.input_data,
         ToolContext(
@@ -188,6 +207,7 @@ def execute_tool_shortcut(
             cancel=cancel,
             on_tool_output=on_tool_output,
         ),
+        plan_only=bool(getattr(session, "plan_only", False)),
     )
     tape = open_turn_tape(
         cwd,

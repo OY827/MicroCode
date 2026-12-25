@@ -206,6 +206,9 @@ async def _arun_turn(app, session: Session, text: str, turn: Turn) -> None:
         if bundle is not None:
             attach_mcp_tools(tools, bundle)
         app.state.permissions.bind_session(session, SessionStore(app.state.cwd))
+        from microcode.hooks.runtime import start_session_hooks
+
+        start_session_hooks(session, on_event=lambda event: _emit_agent_event(turn, event))
         local_count = await asyncio.to_thread(_run_local, app, session, text, turn, tools)
         if local_count is not None:
             message_count = local_count
@@ -439,6 +442,9 @@ def _emit_agent_event(turn: Turn, event: dict) -> None:
         return
     if kind == "stop":
         turn.stop_reason = str(event.get("reason") or "")
+        return
+    if kind == "hook" and event.get("text"):
+        turn.emit("hook", {"text": clip_text(str(event.get("text") or ""))})
 
 
 def _tool_result(turn: Turn, name: str, output: str, is_error: bool) -> None:

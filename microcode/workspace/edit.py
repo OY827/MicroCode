@@ -12,6 +12,8 @@ DENY_WRITE_FILES = {
     ".microcode/permissions.local.yaml",
     ".microcode/permissions.yaml",
     ".microcode/mcp.json",
+    ".microcode/hooks.yaml",
+    ".microcode/hooks.local.yaml",
 }
 DENY_WRITE_SKILLS = ".microcode/skills"
 PREVIEW_LINE_LIMIT = 80

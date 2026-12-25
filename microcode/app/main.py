@@ -76,6 +76,8 @@ def _print_event(event: dict) -> None:
         print(event["text"], end="", file=sys.stderr, flush=True)
     elif kind == "stop" and event.get("reason"):
         print(f"[stop] {event['reason']}", file=sys.stderr)
+    elif kind == "hook" and event.get("text"):
+        print(event["text"], file=sys.stderr)
 
 
 def _ask_approval(summary: str) -> bool | str:
@@ -218,6 +220,9 @@ def main(argv: list[str] | None = None) -> int:
     bind_commands(cwd)
     for warning in command_load_warnings():
         print(warning, file=sys.stderr)
+    from microcode.hooks.runtime import start_process_hooks
+
+    start_process_hooks(cwd)
     tools = create_default_tool_registry()
     mcp = connect_mcp(cwd)
     attach_mcp_tools(tools, mcp)
@@ -297,6 +302,9 @@ def main(argv: list[str] | None = None) -> int:
             jobs,
         )
     finally:
+        from microcode.hooks.runtime import shutdown_hooks
+
+        shutdown_hooks(cwd)
         jobs.kill_all()
         mcp.close()
 
@@ -321,6 +329,9 @@ def _run_session(
         from microcode.skills.activation import bind_session_activation
 
         bind_session_activation(session)
+        from microcode.hooks.runtime import start_session_hooks
+
+        start_session_hooks(session)
         if session.model_name and session.model_name != model_label(model):
             model, switch_message = apply_model_switch(model, tools, session.model_name)
             print(f"session model: {switch_message}", file=sys.stderr)
@@ -330,6 +341,9 @@ def _run_session(
         session.model_name = model_label(model)
         store.save(session)
         print(f"session: {session.id}", file=sys.stderr)
+        from microcode.hooks.runtime import start_session_hooks
+
+        start_session_hooks(session)
 
     if permissions is not None:
         permissions.bind_session(session, store)

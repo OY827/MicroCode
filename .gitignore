@@ -9,6 +9,7 @@ node_modules/
 .env
 .microcode/*
 !.microcode/permissions.yaml
+!.microcode/hooks.yaml
 evaluation/results/
 evaluation/work/
 logs/

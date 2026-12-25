@@ -16,6 +16,7 @@ _BUILTINS: tuple[Command, ...] = (
     Command("sessions", "List recent saved sessions", CommandType.LOCAL, usage="/sessions"),
     Command("memory", "Show or edit project memory", CommandType.LOCAL, usage="/memory "),
     Command("skills", "List, inspect, or reload local skills", CommandType.LOCAL, usage="/skills"),
+    Command("hooks", "List, inspect, or reload hooks", CommandType.LOCAL, usage="/hooks"),
     Command("mcp", "Show configured MCP servers", CommandType.LOCAL, usage="/mcp"),
     Command("permissions", "Show remembered allow rules", CommandType.LOCAL, usage="/permissions"),
     Command("todos", "Show the in-memory task list", CommandType.LOCAL, usage="/todos"),

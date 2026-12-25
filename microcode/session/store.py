@@ -41,6 +41,7 @@ class Session:
     plan_decision: str = ""
     plan: dict = field(default_factory=dict)
     activated_skills: dict[str, str] = field(default_factory=dict)
+    once_hooks: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -60,6 +61,7 @@ class Session:
             "plan_decision": self.plan_decision,
             "plan": dict(self.plan),
             "activated_skills": dict(self.activated_skills),
+            "once_hooks": list(self.once_hooks),
         }
 
     @classmethod
@@ -71,6 +73,7 @@ class Session:
         raw_undone = data.get("undone") or []
         raw_usage = data.get("usage") or {}
         raw_skills = data.get("activated_skills") or {}
+        raw_once = data.get("once_hooks") or []
         activated_skills = {}
         if isinstance(raw_skills, dict):
             activated_skills = {
@@ -97,6 +100,9 @@ class Session:
             plan_decision=str(data.get("plan_decision") or ""),
             plan=dict(data.get("plan") or {}) if isinstance(data.get("plan"), dict) else {},
             activated_skills=activated_skills,
+            once_hooks=[str(item) for item in raw_once if str(item).strip()]
+            if isinstance(raw_once, list)
+            else [],
         )
 
 
