@@ -25,15 +25,27 @@ def invoke_tool(
 ) -> ToolResult:
     catalog = tools.mcp_catalog
     if catalog is not None and catalog.is_hidden(tool_name):
-        return ToolResult(ok=False, output=f"MCP tool {tool_name} is not discovered")
+        if catalog.is_mcp_tool(tool_name):
+            return ToolResult(ok=False, output=f"MCP tool {tool_name} is not discovered")
+        return ToolResult(ok=False, output=f"{tool_name} is not discovered")
     if tools.find(tool_name) is None:
         return ToolResult(ok=False, output=f"Unknown tool: {tool_name}")
 
     args = input_data if isinstance(input_data, dict) else {}
+    from microcode.agents.runtime import current_turn
+    from microcode.agents.filter import explore_command_allowed
+
+    turn = current_turn()
+    if turn.get("nested") and str(turn.get("agent_type") or "") == "explore":
+        if tool_name in {"run_command", "git"} and not explore_command_allowed(tool_name, args):
+            return ToolResult(ok=False, output=f"Explore cannot run this {tool_name} call.")
     blocked = _blocked_before_hooks(tool_name, args, context, plan_only=plan_only)
     if blocked is not None:
         return blocked
 
+    from microcode.agents.runtime import bind_turn
+
+    bind_turn(tools=tools, plan_only=plan_only)
     runtime = current_runtime() or get_runtime(context.cwd)
     runtime.tape = context.tape
     runtime.tools = tools
@@ -74,8 +86,19 @@ def _blocked_before_hooks(
     plan_only: bool,
 ) -> ToolResult | None:
     from microcode.session.permissions import normalize_permission_mode, tool_subject
-    from microcode.tools.task import READ_ONLY_TOOLS
+    from microcode.agents.models import PLAN_ONLY_AGENT_TYPES, READ_ONLY_TOOLS, normalize_agent_type
 
+    if plan_only and tool_name == "Agent":
+        agent_type = normalize_agent_type(str(args.get("subagent_type") or ""))
+        background = bool(args.get("run_in_background"))
+        if background or agent_type not in PLAN_ONLY_AGENT_TYPES:
+            from microcode.session.plan import blocked_plan_output
+
+            return ToolResult(
+                ok=False,
+                output=blocked_plan_output({"toolName": tool_name, "input": args}),
+            )
+        return None
     if plan_only and tool_name not in READ_ONLY_TOOLS:
         from microcode.session.plan import blocked_plan_output
 

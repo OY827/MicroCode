@@ -25,7 +25,12 @@ def _validate(input_data: dict) -> dict:
 
 def make_tool_search(catalog: McpCatalog, registry: Any):
     def _run(input_data: dict, context: ToolContext) -> ToolResult:
-        del context
+        from microcode.tools.agent_tool import refresh_agent_tool
+
+        refresh_agent_tool(
+            registry,
+            getattr(context, "cwd", None) or getattr(registry, "cwd", None),
+        )
         hits = catalog.search(input_data["query"], limit=int(input_data["max_results"]))
         catalog.mark_discovered([str(tool.name) for tool in hits])
         invalidate = getattr(registry, "invalidate", None)
@@ -40,13 +45,13 @@ def make_tool_search(catalog: McpCatalog, registry: Any):
             for tool in hits
         ]
         if not payload:
-            return ToolResult(ok=True, output="No MCP tools matched.")
+            return ToolResult(ok=True, output="No tools matched.")
         return ToolResult(ok=True, output=json.dumps(payload, ensure_ascii=False))
 
     return make_tool(
         name="ToolSearch",
         description=(
-            "Search deferred MCP tools by name or description. "
+            "Search deferred tools by name or description, including MCP tools and Agent. "
             "Use select:name1,name2 for exact names. "
             "Matched tools become available on the next model call."
         ),

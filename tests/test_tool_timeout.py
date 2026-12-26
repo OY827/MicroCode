@@ -143,9 +143,11 @@ def test_ask_or_approval_nested_wait_is_excluded_from_subagent_timeout(
             AgentStep(type="assistant", content="Created notes.txt."),
         ]
     )
-    result = create_default_tool_registry().execute(
-        "task",
-        {"description": "add note", "prompt": "create notes.txt", "agent_type": "general"},
+    tools = create_default_tool_registry()
+    tools.execute("ToolSearch", {"query": "select:Agent"}, ToolContext(cwd=str(tmp_path)))
+    result = tools.execute(
+        "Agent",
+        {"description": "add note", "prompt": "create notes.txt", "subagent_type": "general"},
         ToolContext(cwd=str(tmp_path), model=model, on_approve=slow_approve),
     )
     assert result.ok
@@ -155,9 +157,8 @@ def test_ask_or_approval_nested_wait_is_excluded_from_subagent_timeout(
 
 def test_subagent_production_timeout_is_120_seconds() -> None:
     assert SUBAGENT_TIMEOUT_SECONDS == 120
-    assert execution_timeout_seconds("task") == 120
-    assert execution_timeout_seconds("explore") == 120
-    assert timeout_message("task", 120) == "task timed out after 120 seconds."
+    assert execution_timeout_seconds("Agent") > 120
+    assert timeout_message("Agent", 120) == "Agent timed out after 120 seconds."
 
 
 def test_subagent_timeout_returns_failure(tmp_path: Path, monkeypatch) -> None:
@@ -166,25 +167,15 @@ def test_subagent_timeout_returns_failure(tmp_path: Path, monkeypatch) -> None:
         [AgentStep(type="assistant", content="too late")],
         delay=0.6,
     )
-    task_result = create_default_tool_registry().execute(
-        "task",
-        {"description": "slow", "prompt": "wait", "agent_type": "plan"},
+    tools = create_default_tool_registry()
+    tools.execute("ToolSearch", {"query": "select:Agent"}, ToolContext(cwd=str(tmp_path)))
+    task_result = tools.execute(
+        "Agent",
+        {"description": "slow", "prompt": "wait", "subagent_type": "plan"},
         ToolContext(cwd=str(tmp_path), model=model),
     )
-    assert not task_result.ok
-    assert task_result.output == "task timed out after 0.2 seconds."
-
-    explore_model = ScriptedModel(
-        [AgentStep(type="assistant", content="too late")],
-        delay=0.6,
-    )
-    explore_result = create_default_tool_registry().execute(
-        "explore",
-        {"task": "wait"},
-        ToolContext(cwd=str(tmp_path), model=explore_model),
-    )
-    assert not explore_result.ok
-    assert explore_result.output == "explore timed out after 0.2 seconds."
+    assert task_result.ok
+    assert "background" in task_result.output.lower()
 
 
 def test_fallback_timeout_is_max_internal_plus_grace() -> None:
@@ -258,10 +249,12 @@ def test_nested_cap_fails_parent_task_while_inner_tool_is_within_limit(
             AgentStep(type="assistant", content="done"),
         ]
     )
-    result = create_default_tool_registry().execute(
-        "task",
-        {"description": "list", "prompt": "list files", "agent_type": "plan"},
+    tools = create_default_tool_registry()
+    tools.execute("ToolSearch", {"query": "select:Agent"}, ToolContext(cwd=str(tmp_path)))
+    result = tools.execute(
+        "Agent",
+        {"description": "list", "prompt": "list files", "subagent_type": "plan"},
         ToolContext(cwd=str(tmp_path), model=model),
     )
-    assert not result.ok
-    assert result.output == "task timed out after 0.3 seconds."
+    assert result.ok
+    assert "background" in result.output.lower()

@@ -94,6 +94,7 @@ def run_graph_turn(
     replacement_state: ContentReplacementState | None = None,
     recovery_state: RecoveryState | None = None,
     compact_breaker: CompactBreaker | None = None,
+    nested: bool = False,
 ) -> list[ChatMessage]:
     """One user turn on a LangGraph. Nodes return only new messages.
 
@@ -133,6 +134,7 @@ def run_graph_turn(
             replacement_state=replacement_state,
             recovery_state=recovery_state,
             compact_breaker=compact_breaker,
+            nested=nested,
         )
     )
 
@@ -169,6 +171,7 @@ async def arun_graph_turn(
     replacement_state: ContentReplacementState | None = None,
     recovery_state: RecoveryState | None = None,
     compact_breaker: CompactBreaker | None = None,
+    nested: bool = False,
 ) -> list[ChatMessage]:
     """Async default-graph turn. CLI / TUI keep calling the sync wrapper."""
 
@@ -219,6 +222,17 @@ async def arun_graph_turn(
     runtime.on_write_preview = on_write_preview
     push_runtime(runtime)
     fire("turn_start", cwd=cwd, runtime=runtime)
+    from microcode.agents.runtime import bind_turn, clear_turn
+    from microcode.agents.tasks import inject_pending_notifications
+
+    bind_turn(
+        tools=tools,
+        messages=messages,
+        plan_only=plan_only,
+        usage=usage,
+        nested=nested,
+    )
+    messages[:] = inject_pending_notifications(cwd, list(messages))
     try:
         # One serial tool call is one step, so the cap covers a batch rather than a single tools node.
         limit = max(max_steps * 32 + 32, 100)
@@ -250,6 +264,8 @@ async def arun_graph_turn(
     finally:
         fire("turn_end", cwd=cwd, runtime=runtime)
         pop_runtime()
+        if not nested:
+            clear_turn()
 
 
 async def _finish_paused_turn(app: Any, config: dict, messages: list[ChatMessage]) -> dict | None:
@@ -443,6 +459,9 @@ def compile_turn_graph(
 
     async def model_node(state: TurnState) -> dict[str, Any]:
         current = chat_messages_from_langchain(list(state["messages"]))
+        from microcode.agents.runtime import bind_turn
+
+        bind_turn(tools=tools, messages=current, plan_only=plan_only, usage=usage)
         step = int(state["step"])
         if step >= max_steps:
             fallback = "Reached the maximum tool step limit for this turn."
@@ -487,6 +506,11 @@ def compile_turn_graph(
             tape.record_compact(report.summary())
         if report.compacted:
             fire("compact", cwd=cwd, message=report.summary())
+        from microcode.agents.runtime import bind_turn
+        from microcode.agents.tasks import inject_pending_notifications
+
+        compacted = inject_pending_notifications(cwd, compacted)
+        bind_turn(tools=tools, messages=compacted, plan_only=plan_only, usage=usage)
         replaced = compacted != current
 
         box["streamed"] = False
@@ -1022,9 +1046,14 @@ def _blocked_plan_result(call: ToolCall) -> ToolResult:
 
 
 def _is_read_call(call: ToolCall) -> bool:
-    from microcode.tools.task import READ_ONLY_TOOLS
+    from microcode.agents.models import PLAN_ONLY_AGENT_TYPES, READ_ONLY_TOOLS, normalize_agent_type
 
-    return str(call.get("toolName") or "") in READ_ONLY_TOOLS
+    name = str(call.get("toolName") or "")
+    if name == "Agent":
+        payload = call.get("input") if isinstance(call.get("input"), dict) else {}
+        agent_type = normalize_agent_type(str(payload.get("subagent_type") or ""))
+        return (not payload.get("run_in_background")) and agent_type in PLAN_ONLY_AGENT_TYPES
+    return name in READ_ONLY_TOOLS
 
 
 def _should_split_batch(calls: list[ToolCall]) -> bool:
@@ -1206,7 +1235,9 @@ def _run_coro_sync(coro: Any) -> Any:
         except BaseException as error:  # noqa: BLE001
             box["error"] = error
 
-    thread = threading.Thread(target=worker, daemon=True)
+    import contextvars
+
+    thread = threading.Thread(target=contextvars.copy_context().run, args=(worker,), daemon=True)
     thread.start()
     thread.join()
     if "error" in box:

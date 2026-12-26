@@ -21,6 +21,7 @@ _BUILTINS: tuple[Command, ...] = (
     Command("permissions", "Show remembered allow rules", CommandType.LOCAL, usage="/permissions"),
     Command("todos", "Show the in-memory task list", CommandType.LOCAL, usage="/todos"),
     Command("jobs", "Show background shell jobs", CommandType.LOCAL, usage="/jobs"),
+    Command("bg", "Move the current foreground sub-agent to the background", CommandType.LOCAL, usage="/bg"),
     Command("readiness", "Local checkup, no network", CommandType.LOCAL, usage="/readiness"),
     Command("init", "Scan the repo for how to test", CommandType.LOCAL, usage="/init"),
     Command("compact", "Summarize older turns", CommandType.LOCAL, aliases=("c",), usage="/compact"),

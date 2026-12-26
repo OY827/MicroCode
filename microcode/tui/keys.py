@@ -80,6 +80,14 @@ def handle_event(
 ) -> bool:
     """Apply one keyboard event. Return True when the session should exit."""
 
+    if isinstance(event, KeyEvent) and event.ctrl and event.name == "b":
+        if state.is_busy and getattr(state, "background_turn", None) is not None:
+            state.background_turn()
+            return False
+    if isinstance(event, TextEvent) and event.ctrl and event.text == "b":
+        if state.is_busy and getattr(state, "background_turn", None) is not None:
+            state.background_turn()
+            return False
     if isinstance(event, KeyEvent) and event.ctrl and event.name == "c":
         if state.is_busy and state.cancel_turn is not None:
             state.cancel_turn()

@@ -41,6 +41,10 @@ const api = {
     const r = await fetch(`/api/sessions/${sessionId}/turns/${turnId}/cancel`, { method: 'POST' })
     return r
   },
+  async backgroundTurn(sessionId, turnId) {
+    const r = await fetch(`/api/sessions/${sessionId}/turns/${turnId}/background`, { method: 'POST' })
+    return r
+  },
   async changes(sessionId) {
     const r = await fetch(`/api/sessions/${sessionId}/changes`)
     return r.json()
@@ -613,6 +617,19 @@ export default function App() {
     }
   }
 
+  const background = async () => {
+    if (!sessionId || !turnId) return
+    try {
+      const res = await api.backgroundTurn(sessionId, turnId)
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}))
+        setEvents((e) => [...e, { event: 'error', data: { error: body.error || `background failed: ${res.status}` } }])
+      }
+    } catch (err) {
+      setEvents((e) => [...e, { event: 'error', data: { error: String(err) } }])
+    }
+  }
+
   const cancel = async () => {
     if (!sessionId || !turnId) return
     try {
@@ -922,9 +939,14 @@ export default function App() {
                 Send
               </button>
               {running && (
-                <button type="button" className="danger" onClick={cancel} disabled={!sessionId || !turnId}>
-                  Cancel
-                </button>
+                <>
+                  <button type="button" onClick={background} disabled={!sessionId || !turnId}>
+                    Background
+                  </button>
+                  <button type="button" className="danger" onClick={cancel} disabled={!sessionId || !turnId}>
+                    Cancel
+                  </button>
+                </>
               )}
             </div>
           </div>

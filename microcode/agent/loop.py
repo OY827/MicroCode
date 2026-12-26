@@ -121,6 +121,17 @@ def run_agent_turn(
     runtime.on_write_preview = on_write_preview
     push_runtime(runtime)
     fire("turn_start", cwd=cwd, runtime=runtime)
+    from microcode.agents.runtime import bind_turn, clear_turn
+    from microcode.agents.tasks import inject_pending_notifications
+
+    bind_turn(
+        tools=tools,
+        messages=current_messages,
+        plan_only=plan_only,
+        usage=usage,
+        nested=False,
+    )
+    current_messages[:] = inject_pending_notifications(cwd, list(current_messages))
     try:
         return _run_loop_body(
             model=model,
@@ -146,6 +157,7 @@ def run_agent_turn(
             permission_mode=permission_mode,
             tape=tape,
             plan_only=plan_only,
+            cancel=cancel,
             replacement_state=replacement_state,
             recovery_state=recovery_state,
             compact_breaker=compact_breaker,
@@ -153,6 +165,7 @@ def run_agent_turn(
     finally:
         fire("turn_end", cwd=cwd, runtime=runtime)
         pop_runtime()
+        clear_turn()
 
 
 def _run_loop_body(
@@ -180,6 +193,7 @@ def _run_loop_body(
     permission_mode,
     tape,
     plan_only,
+    cancel=None,
     replacement_state,
     recovery_state,
     compact_breaker,
@@ -210,6 +224,13 @@ def _run_loop_body(
             tape.record_compact(report.summary())
         if report.compacted:
             fire("compact", cwd=cwd, message=report.summary())
+        from microcode.agents.runtime import bind_turn
+        from microcode.agents.tasks import inject_pending_notifications
+
+        injected = inject_pending_notifications(cwd, current_messages)
+        if injected is not current_messages:
+            current_messages[:] = injected
+        bind_turn(tools=tools, messages=current_messages, plan_only=plan_only, usage=usage)
 
         streamed = False
 
@@ -317,6 +338,7 @@ def _run_loop_body(
                         on_tool_start=on_tool_start,
                         on_tool_result=on_tool_result,
                         tape=tape,
+                        cancel=cancel,
                     ),
                     plan_only=plan_only,
                 )

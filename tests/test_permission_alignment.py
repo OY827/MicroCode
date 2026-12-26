@@ -227,6 +227,7 @@ DENYWRITE_PATHS = (
     ".microcode/permissions.yaml",
     ".microcode/skills/demo/SKILL.md",
     ".microcode/mcp.json",
+    ".microcode/agents/explore.md",
 )
 
 
@@ -235,6 +236,7 @@ def _seed_denywrite_files(tmp_path: Path) -> dict[str, str]:
         ".microcode/permissions.local.yaml": "rules:\n  - write_file(keep.txt)\n",
         ".microcode/permissions.yaml": "rules:\n  - write_file(project.txt)\n",
         ".microcode/skills/demo/SKILL.md": "# demo\n",
+        ".microcode/agents/explore.md": "# explore\n",
         ".microcode/mcp.json": '{"mcpServers":{}}\n',
         ".env": "SECRET=keep\n",
     }

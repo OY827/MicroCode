@@ -16,6 +16,7 @@ DENY_WRITE_FILES = {
     ".microcode/hooks.local.yaml",
 }
 DENY_WRITE_SKILLS = ".microcode/skills"
+DENY_WRITE_AGENTS = ".microcode/agents"
 PREVIEW_LINE_LIMIT = 80
 
 
@@ -36,7 +37,8 @@ def protected_write_path(cwd: str, target: Path) -> str | None:
     key = _deny_key(rel)
     deny_files = {_deny_key(item) for item in DENY_WRITE_FILES}
     skills = _deny_key(DENY_WRITE_SKILLS)
-    if key in deny_files or key == skills or key.startswith(skills + "/"):
+    agents = _deny_key(DENY_WRITE_AGENTS)
+    if key in deny_files or key == skills or key.startswith(skills + "/") or key == agents or key.startswith(agents + "/"):
         return rel
     return None
 

@@ -630,7 +630,8 @@ def test_search_hit_exposes_schema_on_next_list(tmp_path: Path) -> None:
 
 def test_no_mcp_means_no_tool_search() -> None:
     names = {tool.name for tool in create_default_tool_registry().list()}
-    assert "ToolSearch" not in names
+    assert "ToolSearch" in names
+    assert "Agent" not in names
 
 
 def test_discovered_set_is_not_written_to_session(tmp_path: Path) -> None:

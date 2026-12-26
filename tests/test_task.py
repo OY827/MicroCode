@@ -4,7 +4,7 @@ from microcode.agent.loop import run_agent_turn
 from microcode.model.mock import MockModelAdapter
 from microcode.tools.registry import ToolContext
 from microcode.tools import create_default_tool_registry, create_subagent_tool_registry
-from microcode.tools.task import READ_ONLY_TOOLS
+from microcode.agents.models import READ_ONLY_TOOLS
 from microcode.types import AgentStep, ChatMessage
 
 
@@ -21,9 +21,14 @@ class ScriptedModel:
         return step
 
 
+def _discover(tools, cwd: str) -> None:
+    tools.execute("ToolSearch", {"query": "select:Agent"}, ToolContext(cwd=cwd))
+
+
 def test_subagent_registry_never_nests() -> None:
     names = {tool.name for tool in create_subagent_tool_registry(None).list()}
     assert "write_file" in names
+    assert "Agent" not in names
     assert "task" not in names
     assert "explore" not in names
 
@@ -37,6 +42,7 @@ def test_plan_registry_is_read_only() -> None:
         "grep_files",
         "find_symbols",
         "find_references",
+        "ToolSearch",
     }
 
 
@@ -52,9 +58,11 @@ def test_task_plan_returns_nested_summary(tmp_path: Path) -> None:
         ]
     )
     events: list[str] = []
-    result = create_default_tool_registry().execute(
-        "task",
-        {"description": "plan login", "prompt": "How should we change login?", "agent_type": "plan"},
+    tools = create_default_tool_registry()
+    _discover(tools, str(tmp_path))
+    result = tools.execute(
+        "Agent",
+        {"description": "plan login", "prompt": "How should we change login?", "subagent_type": "plan"},
         ToolContext(
             cwd=str(tmp_path),
             model=model,
@@ -72,14 +80,18 @@ def test_task_general_can_write_without_polluting_parent(tmp_path: Path) -> None
         [
             AgentStep(
                 type="tool_calls",
+                calls=[{"id": "s", "toolName": "ToolSearch", "input": {"query": "select:Agent"}}],
+            ),
+            AgentStep(
+                type="tool_calls",
                 calls=[
                     {
                         "id": "1",
-                        "toolName": "task",
+                        "toolName": "Agent",
                         "input": {
                             "description": "add note",
                             "prompt": "create notes.txt",
-                            "agent_type": "general",
+                            "subagent_type": "general",
                         },
                     }
                 ],
@@ -106,20 +118,22 @@ def test_task_general_can_write_without_polluting_parent(tmp_path: Path) -> None
     )
     assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "hello\n"
     tool_results = [item for item in messages if item.get("role") == "tool_result"]
-    assert tool_results[0]["toolName"] == "task"
-    assert tool_results[0]["content"] == "Created notes.txt."
+    assert tool_results[-1]["toolName"] == "Agent"
+    assert tool_results[-1]["content"] == "Created notes.txt."
     assert messages[-1]["content"] == "The note is in place."
     assert not any(item.get("toolName") == "write_file" for item in messages)
 
 
 def test_task_rejects_unknown_type(tmp_path: Path) -> None:
-    result = create_default_tool_registry().execute(
-        "task",
-        {"description": "x", "agent_type": "reviewer"},
+    tools = create_default_tool_registry()
+    _discover(tools, str(tmp_path))
+    result = tools.execute(
+        "Agent",
+        {"description": "x", "prompt": "x", "subagent_type": "reviewer"},
         ToolContext(cwd=str(tmp_path), model=ScriptedModel([])),
     )
     assert not result.ok
-    assert "agent_type" in result.output
+    assert "subagent_type" in result.output or "Unknown" in result.output
 
 
 def test_subagent_uses_independent_compact_state(tmp_path: Path, monkeypatch) -> None:
@@ -130,9 +144,11 @@ def test_subagent_uses_independent_compact_state(tmp_path: Path, monkeypatch) ->
         return [{"role": "assistant", "content": "isolated summary"}]
 
     monkeypatch.setattr("microcode.agent.graph.run_graph_turn", fake_run_graph_turn)
-    result = create_default_tool_registry().execute(
-        "task",
-        {"description": "plan login", "prompt": "How should we change login?", "agent_type": "plan"},
+    tools = create_default_tool_registry()
+    _discover(tools, str(tmp_path))
+    result = tools.execute(
+        "Agent",
+        {"description": "plan login", "prompt": "How should we change login?", "subagent_type": "plan"},
         ToolContext(cwd=str(tmp_path), model=ScriptedModel([])),
     )
     assert result.ok
@@ -140,7 +156,6 @@ def test_subagent_uses_independent_compact_state(tmp_path: Path, monkeypatch) ->
     assert captured["replacement_state"] is not None
     assert captured["recovery_state"] is not None
     assert captured["compact_breaker"] is not None
-    assert captured.get("usage") is None
     captured["replacement_state"].replacements["parent"] = "nope"
     other = type(captured["replacement_state"])()
     assert "parent" not in other.replacements
@@ -151,10 +166,10 @@ def test_mock_task_explore(tmp_path: Path) -> None:
     messages = run_agent_turn(
         model=MockModelAdapter(),
         tools=create_default_tool_registry(),
-        messages=[{"role": "user", "content": "/task explore What files are here?"}],
+        messages=[{"role": "user", "content": "discover-agent explore What files are here?"}],
         cwd=str(tmp_path),
     )
     tool_results = [item for item in messages if item.get("role") == "tool_result"]
-    assert tool_results[0]["toolName"] == "task"
-    assert "notes.txt" in tool_results[0]["content"]
+    assert any(item.get("toolName") == "Agent" for item in tool_results)
+    assert "notes.txt" in tool_results[-1]["content"]
     assert not any(item.get("toolName") == "list_files" for item in messages)

@@ -169,14 +169,18 @@ def connect_mcp(cwd: str, servers: dict[str, dict[str, Any]] | None = None) -> M
 def attach_mcp_tools(registry: ToolRegistry, bundle: McpBundle) -> None:
     """Add deferred MCP tools and ToolSearch to a registry."""
 
+    catalog = registry.mcp_catalog
+    if catalog is None:
+        catalog = bundle.catalog if bundle.catalog is not None else McpCatalog()
+        registry.mcp_catalog = catalog
+        registry.add(make_tool_search(catalog, registry))
     if not bundle.tools:
         return
-    catalog = bundle.catalog if bundle.catalog is not None else McpCatalog(bundle.tools)
     bundle.catalog = catalog
-    registry.mcp_catalog = catalog
     for tool in bundle.tools:
+        catalog.add(tool)
         registry.add(tool)
-    registry.add(make_tool_search(catalog, registry))
+    registry.invalidate()
 
 
 __all__ = [

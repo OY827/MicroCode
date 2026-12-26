@@ -638,6 +638,9 @@ def _run_turn(
 
     token = TurnCancel()
     state.cancel_turn = token.cancel
+    from microcode.agents.tasks import get_task_manager
+
+    state.background_turn = lambda: get_task_manager(ctx.cwd).request_background()
     on_approve, on_ask, on_revise = _bind_prompts(state, rerender, token)
     callbacks = _tool_callbacks(state, rerender)
     ctx.messages = run_user_turn(
@@ -662,6 +665,7 @@ def _run_turn(
         **callbacks,
     )
     state.cancel_turn = None
+    state.background_turn = None
 
 
 def run_tui(

@@ -4,7 +4,7 @@ from microcode.app.repl import apply_local_command, run_user_turn
 from microcode.session.plan import PLAN_ONLY_MESSAGE
 from microcode.session.store import SessionStore
 from microcode.tools import create_default_tool_registry
-from microcode.tools.registry import ToolRegistry
+from microcode.tools.registry import ToolContext, ToolRegistry
 from microcode.types import AgentStep, ChatMessage
 
 
@@ -398,3 +398,100 @@ def test_plan_only_fork_cannot_write_or_run_commands(tmp_path: Path) -> None:
     loaded = store.load(session.id)
     assert loaded.messages[-1]["content"] == "fork stayed read-only"
     assert not any(item.get("role") == "tool_result" for item in loaded.messages)
+
+
+def test_plan_only_allows_explore_and_blocks_fork(tmp_path: Path) -> None:
+    store, session = _session(tmp_path, plan_only=True)
+    tools = create_default_tool_registry()
+    tools.execute("ToolSearch", {"query": "select:Agent"}, ToolContext(cwd=str(tmp_path)))
+    outputs: list[str] = []
+    run_user_turn(
+        model=ScriptedModel(
+            [
+                AgentStep(
+                    type="tool_calls",
+                    calls=[
+                        {
+                            "id": "1",
+                            "toolName": "Agent",
+                            "input": {
+                                "description": "search",
+                                "prompt": "look",
+                                "subagent_type": "explore",
+                            },
+                        }
+                    ],
+                ),
+                AgentStep(type="assistant", content="explore summary"),
+                AgentStep(type="assistant", content="planned"),
+            ]
+        ),
+        tools=tools,
+        messages=session.messages,
+        user_text="look around",
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+        on_tool_result=lambda _name, output, _error: outputs.append(str(output)),
+    )
+    assert any("explore summary" in item for item in outputs)
+
+    store, session = _session(tmp_path, plan_only=True)
+    blocked: list[str] = []
+    run_user_turn(
+        model=ScriptedModel(
+            [
+                AgentStep(
+                    type="tool_calls",
+                    calls=[
+                        {
+                            "id": "2",
+                            "toolName": "Agent",
+                            "input": {"description": "fork", "prompt": "change files"},
+                        }
+                    ],
+                ),
+                AgentStep(type="assistant", content="still planning"),
+            ]
+        ),
+        tools=tools,
+        messages=session.messages,
+        user_text="fork it",
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+        on_tool_result=lambda _name, output, _error: blocked.append(str(output)),
+    )
+    assert any("plan-only" in item.lower() or "Close plan-only" in item for item in blocked)
+
+    store, session = _session(tmp_path, plan_only=True)
+    general_blocked: list[str] = []
+    run_user_turn(
+        model=ScriptedModel(
+            [
+                AgentStep(
+                    type="tool_calls",
+                    calls=[
+                        {
+                            "id": "3",
+                            "toolName": "Agent",
+                            "input": {
+                                "description": "edit",
+                                "prompt": "change",
+                                "subagent_type": "general",
+                            },
+                        }
+                    ],
+                ),
+                AgentStep(type="assistant", content="still planning"),
+            ]
+        ),
+        tools=tools,
+        messages=session.messages,
+        user_text="edit it",
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+        on_tool_result=lambda _name, output, _error: general_blocked.append(str(output)),
+    )
+    assert any("plan-only" in item.lower() or "Close plan-only" in item for item in general_blocked)

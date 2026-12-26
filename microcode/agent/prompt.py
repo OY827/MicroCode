@@ -41,7 +41,7 @@ def build_system_prompt(
     if undiscovered:
         listed = "\n".join(f"- {name}" for name in undiscovered)
         text = (
-            f"{text.rstrip()}\n\nUndiscovered MCP tools. "
+            f"{text.rstrip()}\n\nUndiscovered deferred tools. "
             f"Call ToolSearch before using them:\n{listed}"
         )
     return f"{text.rstrip()}\n\n{COMPACT_HINT}"

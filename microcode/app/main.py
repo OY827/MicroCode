@@ -43,8 +43,8 @@ SYSTEM_PROMPT = (
     "If a key choice is unspecified and guessing would change the code, use ask_user before editing. "
     "Use web_search to find public documentation URLs, then web_fetch to read one. "
     "Do not use web_fetch for local or private addresses. "
-    "For broad codebase questions, use task with agent_type=explore so a read-only sub-agent searches and returns a summary. "
-    "Use task with agent_type=plan before a large change, or agent_type=general to isolate a multi-step edit. "
+    "For broad codebase questions, discover Agent with ToolSearch, then call Agent with subagent_type=explore so a read-only sub-agent searches and returns a summary. "
+    "Use Agent with subagent_type=plan before a large change, or subagent_type=general to isolate a multi-step edit. Leave subagent_type empty to Fork. "
     "If a compacted tool result was saved to a path, call read_file on that path to recover it. "
     "Prefer reading files over guessing. When the task is done, give a concise final answer."
 )
@@ -83,7 +83,9 @@ def _print_event(event: dict) -> None:
 def _ask_approval(summary: str) -> bool | str:
     print(f"? {summary}", file=sys.stderr)
     print("Approve? [y/N/s/a] ", end="", file=sys.stderr, flush=True)
-    line = sys.stdin.readline()
+    from microcode.app.repl import read_cli_line
+
+    line = read_cli_line()
     if not line:
         return False
     text = line.strip().lower()
@@ -103,7 +105,9 @@ def _ask_revise_write(path: str, proposed: str, preview: str):
     if preview:
         print(preview, file=sys.stderr)
     print("Approve? [y/N/s/a/e] ", end="", file=sys.stderr, flush=True)
-    line = sys.stdin.readline()
+    from microcode.app.repl import read_cli_line
+
+    line = read_cli_line()
     if not line:
         return WriteDecision(allow=False)
     text = line.strip().lower()
@@ -121,7 +125,9 @@ def _ask_revise_write(path: str, proposed: str, preview: str):
     )
     body: list[str] = []
     while True:
-        row = sys.stdin.readline()
+        from microcode.app.repl import read_cli_line
+
+        row = read_cli_line()
         if not row or row.strip() == ".":
             break
         body.append(row.rstrip("\n"))
@@ -134,7 +140,9 @@ def _ask_revise_write(path: str, proposed: str, preview: str):
 def _ask_user(question: str) -> str:
     print(f"? {question}", file=sys.stderr)
     print("answer> ", end="", file=sys.stderr, flush=True)
-    line = sys.stdin.readline()
+    from microcode.app.repl import read_cli_line
+
+    line = read_cli_line()
     if not line:
         return ""
     return line.strip()
@@ -223,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
     from microcode.hooks.runtime import start_process_hooks
 
     start_process_hooks(cwd)
-    tools = create_default_tool_registry()
+    tools = create_default_tool_registry(cwd)
     mcp = connect_mcp(cwd)
     attach_mcp_tools(tools, mcp)
     if mcp.statuses:
@@ -416,6 +424,13 @@ def _run_session(
             )
 
     if args.once:
+        from microcode.agents.tasks import get_task_manager, inject_pending_notifications
+
+        get_task_manager(cwd).wait_for_background()
+        messages[:] = inject_pending_notifications(cwd, list(messages))
+        if session is not None and store is not None:
+            session.messages = list(messages)
+            store.save(session)
         print(finish_session_memory(memory, messages=messages, session=session), file=sys.stderr)
         last = messages[-1]
         return 1 if last.get("role") != "assistant" else 0

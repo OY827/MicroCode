@@ -12,7 +12,7 @@
 
 ## 一轮请求怎么查
 
-网页上一次 `POST /turns` 的 `turn_id` 会写进工作区的 `.microcode/turns.jsonl`。命令行自己生成一个 turn id。同一轮里的模型调用、工具、审批或提问等待、子代理都带这个 id。模型行和工具行有 `duration_ms`。接口返回了用量时，模型行还有 `input_tokens` 和 `output_tokens`。子代理的行多一个 `via`。
+网页上一次 `POST /turns` 的 `turn_id` 会写进工作区的 `.microcode/turns.jsonl`。命令行自己生成一个 turn id。同一轮里的模型调用、工具、审批或提问等待、子代理都带这个 id。模型行和工具行有 `duration_ms`。接口返回了用量时，模型行还有 `input_tokens` 和 `output_tokens`。子代理的行多一个 `via`。子 Agent 不能再开 `Agent`。plan-only 下只放行只读的 Explore / Plan。
 
 查看最慢的三步和失败的工具：
 

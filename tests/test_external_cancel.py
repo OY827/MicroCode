@@ -272,4 +272,4 @@ def test_web_does_not_auto_connect_mcp() -> None:
     assert "connect_mcp" in cli
     assert "connect_mcp" in server
     assert "attach_mcp_tools" in turns
-    assert "create_default_tool_registry()" in turns
+    assert "create_default_tool_registry(" in turns

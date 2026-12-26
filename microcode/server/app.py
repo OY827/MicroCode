@@ -394,6 +394,23 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
             )
         return {"status": "cancelled", "turn_id": turn_id}
 
+    @app.post("/api/sessions/{session_id}/turns/{turn_id}/background", response_model=None)
+    def background_turn(session_id: str, turn_id: str) -> dict | JSONResponse:
+        turn = app.state.turns.get(turn_id)
+        if turn is None or turn.session_id != session_id:
+            return JSONResponse(
+                status_code=404,
+                content={"error": f"Turn not found: {turn_id}"},
+            )
+        from microcode.agents.tasks import get_task_manager
+
+        if not get_task_manager(root).request_background():
+            return JSONResponse(
+                status_code=409,
+                content={"error": "No foreground sub-agent is running"},
+            )
+        return {"status": "background", "turn_id": turn_id}
+
     @app.get("/api/sessions/{session_id}/changes", response_model=None)
     def session_changes(session_id: str) -> dict | JSONResponse:
         session = open_session(SessionStore(root), session_id)

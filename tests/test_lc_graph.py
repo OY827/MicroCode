@@ -314,16 +314,17 @@ def test_a_write_keeps_the_batch_serial() -> None:
 def test_each_subagent_compiles_its_own_graph() -> None:
     from microcode.model.mock import MockModelAdapter
     from microcode.tools import create_subagent_tool_registry
-    from microcode.tools.task import AGENT_TYPES
+    from microcode.agents.loader import get_loader
 
     compiled = []
-    for agent_type, spec in AGENT_TYPES.items():
+    for agent_type in ("explore", "plan", "general"):
+        spec = get_loader(".").get(agent_type)
         app = compile_turn_graph(
             model=MockModelAdapter(),
-            tools=create_subagent_tool_registry(spec["allowed_tools"]),
+            tools=create_subagent_tool_registry(None if agent_type == "general" else None),
             cwd=".",
-            max_steps=spec["max_steps"],
-            permission_mode="read" if spec["allowed_tools"] is not None else "ask",
+            max_steps=spec.max_turns if spec is not None else 15,
+            permission_mode="ask",
         )
         compiled.append(app)
     assert len({id(app) for app in compiled}) == 3

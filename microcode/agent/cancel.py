@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import threading
 from collections.abc import Callable
 from typing import Any, TypeVar
@@ -47,7 +48,7 @@ def run_cancellable(cancel: TurnCancel | None, body: Callable[[], T]) -> T:
         except BaseException as error:  # noqa: BLE001
             box["error"] = error
 
-    thread = threading.Thread(target=worker, daemon=True)
+    thread = threading.Thread(target=contextvars.copy_context().run, args=(worker,), daemon=True)
     thread.start()
     while thread.is_alive():
         if cancel.is_cancelled():

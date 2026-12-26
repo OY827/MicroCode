@@ -206,15 +206,20 @@ def test_subagent_marks_via(tmp_path) -> None:
     parent = TurnTape(tmp_path, session_id="parent")
 
     def run_task(data, context: ToolContext) -> ToolResult:
-        from microcode.tools.task import run_subagent
+        from microcode.agents.executor import run_agent_tool
+        from microcode.agents.runtime import bind_turn
 
-        return run_subagent("explore", "look around", context)
+        bind_turn(tools=registry, messages=[], nested=False)
+        return run_agent_tool(
+            {"description": "look around", "prompt": "look around", "subagent_type": "explore"},
+            context,
+        )
 
     registry = ToolRegistry(
         [
             ToolDefinition(
-                name="task",
-                description="task",
+                name="Agent",
+                description="Agent",
                 input_schema={"type": "object"},
                 validator=lambda value: value,
                 run=run_task,
@@ -238,7 +243,17 @@ def test_subagent_marks_via(tmp_path) -> None:
             if self.calls == 1:
                 return AgentStep(
                     type="tool_calls",
-                    calls=[{"id": "t", "toolName": "task", "input": {"prompt": "look around"}}],
+                    calls=[
+                        {
+                            "id": "t",
+                            "toolName": "Agent",
+                            "input": {
+                                "description": "look around",
+                                "prompt": "look around",
+                                "subagent_type": "explore",
+                            },
+                        }
+                    ],
                 )
             # Sub-agent shares this adapter. First nested call lists files, second summarizes.
             if any(item.get("role") == "tool_result" for item in messages):

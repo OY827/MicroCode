@@ -8,11 +8,17 @@ class McpCatalog:
 
     def __init__(self, tools: list[Any] | None = None) -> None:
         self._tools: dict[str, Any] = {}
+        self._mcp_names: set[str] = set()
         self.discovered: set[str] = set()
         for tool in tools or []:
             self.add(tool)
 
     def add(self, tool: Any) -> None:
+        name = str(tool.name)
+        self._tools[name] = tool
+        self._mcp_names.add(name)
+
+    def add_deferred(self, tool: Any) -> None:
         self._tools[str(tool.name)] = tool
 
     def names(self) -> list[str]:
@@ -22,10 +28,10 @@ class McpCatalog:
         return self._tools.get(name)
 
     def is_mcp_tool(self, name: str) -> bool:
-        return name in self._tools
+        return name in self._mcp_names
 
     def is_hidden(self, name: str) -> bool:
-        return self.is_mcp_tool(name) and name not in self.discovered
+        return name in self._tools and name not in self.discovered
 
     def undiscovered_names(self) -> list[str]:
         return [name for name in self._tools if name not in self.discovered]

@@ -842,7 +842,7 @@ def test_agent_action_cannot_nest_and_respects_plan_only(tmp_path: Path) -> None
             if last_user == "inspect workspace":
                 return AgentStep(
                     type="tool_calls",
-                    calls=[{"id": "t", "toolName": "task", "input": {"task": "nope"}}],
+                    calls=[{"id": "t", "toolName": "Agent", "input": {"description": "nope", "prompt": "nope"}}],
                 )
             return AgentStep(type="assistant", content="parent done")
 
@@ -856,7 +856,7 @@ def test_agent_action_cannot_nest_and_respects_plan_only(tmp_path: Path) -> None
         session=session,
         store=store,
     )
-    assert any("Unknown tool: task" in item or "task" in item for item in model.outputs)
+    assert any("Unknown tool: Agent" in item or "Agent" in item for item in model.outputs)
 
     store, session = _session(tmp_path, plan_only=True)
     target = tmp_path / "blocked.txt"

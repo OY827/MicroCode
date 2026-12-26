@@ -164,36 +164,35 @@ def run_fork_skill(
     tape=None,
     cancel=None,
 ) -> str:
-    from microcode.agent.loop import run_agent_turn
-    from microcode.context.manager import CompactBreaker, ContentReplacementState, RecoveryState
-    from microcode.tools import create_fork_tool_registry
+    from microcode.agents.executor import _nested_context, run_skill_or_hook_agent
 
     activate_fork_skill(cwd, skill, arguments)
-    child_tools = create_fork_tool_registry(tools, plan_only=plan_only)
-    nested = run_agent_turn(
-        model=model,
-        tools=child_tools,
+    summary = run_skill_or_hook_agent(
         messages=build_fork_messages(skill=skill, arguments=arguments, history=history),
-        cwd=cwd,
+        context=_nested_context(
+            cwd=cwd,
+            model=model,
+            permission_mode=permission_mode,
+            plan_only=plan_only,
+            on_tool_start=on_tool_start,
+            on_tool_result=on_tool_result,
+            on_write_preview=on_write_preview,
+            on_approve=on_approve,
+            on_revise_write=on_revise_write,
+            checkpoint=checkpoint,
+            permissions=permissions,
+            todos=todos,
+            jobs=jobs,
+            tape=tape,
+            cancel=cancel,
+        ),
+        parent_tools=tools,
         max_steps=FORK_MAX_STEPS,
-        on_tool_start=on_tool_start,
-        on_tool_result=on_tool_result,
-        on_write_preview=None if plan_only else on_write_preview,
-        on_approve=None if plan_only else on_approve,
-        on_revise_write=None if plan_only else on_revise_write,
-        checkpoint=None if plan_only else checkpoint,
-        permissions=None if plan_only else permissions,
-        todos=None if plan_only else todos,
-        jobs=None if plan_only else jobs,
-        permission_mode="read" if plan_only else permission_mode,
-        tape=tape.spawn() if tape is not None else None,
         plan_only=plan_only,
-        cancel=cancel,
-        replacement_state=ContentReplacementState(),
-        recovery_state=RecoveryState(),
-        compact_breaker=CompactBreaker(),
+        permission_mode=permission_mode,
+        prefix=f"skill:{skill.name}",
     )
-    return last_assistant_text(nested) or "Fork skill finished without a reply."
+    return summary or "Fork skill finished without a reply."
 
 
 async def arun_fork_skill(
@@ -218,29 +217,32 @@ async def arun_fork_skill(
     tape=None,
     cancel=None,
 ) -> str:
-    from microcode.agent.loop import arun_agent_turn
-    from microcode.tools import create_fork_tool_registry
+    from microcode.agents.executor import _nested_context, arun_skill_or_hook_agent
 
     activate_fork_skill(cwd, skill, arguments)
-    child_tools = create_fork_tool_registry(tools, plan_only=plan_only)
-    nested = await arun_agent_turn(
-        model=model,
-        tools=child_tools,
+    summary = await arun_skill_or_hook_agent(
         messages=build_fork_messages(skill=skill, arguments=arguments, history=history),
-        cwd=cwd,
+        context=_nested_context(
+            cwd=cwd,
+            model=model,
+            permission_mode=permission_mode,
+            plan_only=plan_only,
+            on_tool_start=on_tool_start,
+            on_tool_result=on_tool_result,
+            on_write_preview=on_write_preview,
+            on_approve=on_approve,
+            on_revise_write=on_revise_write,
+            checkpoint=checkpoint,
+            permissions=permissions,
+            todos=todos,
+            jobs=jobs,
+            tape=tape,
+            cancel=cancel,
+        ),
+        parent_tools=tools,
         max_steps=FORK_MAX_STEPS,
-        on_tool_start=on_tool_start,
-        on_tool_result=on_tool_result,
-        on_write_preview=None if plan_only else on_write_preview,
-        on_approve=None if plan_only else on_approve,
-        on_revise_write=None if plan_only else on_revise_write,
-        checkpoint=None if plan_only else checkpoint,
-        permissions=None if plan_only else permissions,
-        todos=None if plan_only else todos,
-        jobs=None if plan_only else jobs,
-        permission_mode="read" if plan_only else permission_mode,
-        tape=tape.spawn() if tape is not None else None,
         plan_only=plan_only,
-        cancel=cancel,
+        permission_mode=permission_mode,
+        prefix=f"skill:{skill.name}",
     )
-    return last_assistant_text(nested) or "Fork skill finished without a reply."
+    return summary or "Fork skill finished without a reply."

@@ -35,3 +35,6 @@ package-dir = {"" = "."}
 
 [tool.setuptools.packages.find]
 where = ["."]
+
+[tool.setuptools.package-data]
+microcode = ["agents/builtins/*.md"]

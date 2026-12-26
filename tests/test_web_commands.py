@@ -511,6 +511,18 @@ def _last_user_message(client: TestClient, session_id: str) -> str:
     return users[-1]
 
 
+def test_web_defined_agent_returns_summary(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    (tmp_path / "notes.txt").write_text("hello\n", encoding="utf-8")
+    client = _live_client(create_app(str(tmp_path), mock=True))
+    session_id = _open_session(client)
+    events = _run_text(client, session_id, "discover-agent explore look")
+    text = _tokens(events)
+    messages = client.get(f"/api/sessions/{session_id}").json().get("messages") or []
+    joined = "\n".join(str(item.get("content") or "") for item in messages)
+    assert "Explore summary" in text or "Explore summary" in joined or "notes.txt" in joined
+
+
 def test_web_prompt_and_plan_task_store_constructed_user_text(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -201,7 +201,7 @@ def unknown_slash_command(text: str) -> str | None:
 async def _arun_turn(app, session: Session, text: str, turn: Turn) -> None:
     message_count = 0
     try:
-        tools = create_default_tool_registry()
+        tools = create_default_tool_registry(app.state.cwd)
         bundle = getattr(app.state, "mcp", None)
         if bundle is not None:
             attach_mcp_tools(tools, bundle)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import threading
 import time
 from contextlib import contextmanager
@@ -345,8 +346,8 @@ INTERNAL_TIMEOUT_LIMITS = {
 def execution_timeout_seconds(name: str) -> float:
     """Return the execution-layer timeout for one tool call."""
 
-    if name in {"task", "explore"}:
-        return float(SUBAGENT_TIMEOUT_SECONDS)
+    if name in {"task", "explore", "Agent"}:
+        return float(SUBAGENT_TIMEOUT_SECONDS) + 3600.0
     if name.startswith("mcp_") or name.startswith("mcp__"):
         return float(MCP_INTERNAL_TIMEOUT_SECONDS) + float(TIMEOUT_GRACE_SECONDS)
     if name in INTERNAL_TIMEOUT_LIMITS:
@@ -454,7 +455,7 @@ def _run_with_timeout(
         except BaseException as error:  # noqa: BLE001
             box["error"] = error
 
-    thread = threading.Thread(target=worker, daemon=True)
+    thread = threading.Thread(target=contextvars.copy_context().run, args=(worker,), daemon=True)
     thread.start()
     while thread.is_alive():
         if cancel is not None and cancel.is_cancelled():
@@ -557,6 +558,7 @@ class ToolRegistry:
         self._tools: dict[str, Any] = {}
         self._node: Any = None
         self.mcp_catalog: Any = None
+        self.cwd: str = ""
         for tool in tools:
             self.add(tool)
 
@@ -578,7 +580,16 @@ class ToolRegistry:
             return []
         return list(catalog.undiscovered_names())
 
+    def _refresh_agent_schema(self) -> None:
+        cwd = str(getattr(self, "cwd", "") or "")
+        if not cwd or "Agent" not in self._tools:
+            return
+        from microcode.tools.agent_tool import refresh_agent_tool
+
+        refresh_agent_tool(self, cwd)
+
     def list(self) -> list[Any]:
+        self._refresh_agent_schema()
         catalog = self.mcp_catalog
         visible = []
         for tool in self._tools.values():
@@ -588,6 +599,8 @@ class ToolRegistry:
         return visible
 
     def find(self, name: str) -> Any | None:
+        if name == "Agent":
+            self._refresh_agent_schema()
         catalog = self.mcp_catalog
         if catalog is not None and catalog.is_hidden(name):
             return None
@@ -603,9 +616,13 @@ class ToolRegistry:
         return self._node
 
     def execute(self, tool_name: str, input_data: Any, context: ToolContext) -> ToolResult:
+        if getattr(context, "cwd", None):
+            self.cwd = str(context.cwd)
         catalog = self.mcp_catalog
         if catalog is not None and catalog.is_hidden(tool_name):
-            return ToolResult(ok=False, output=f"MCP tool {tool_name} is not discovered")
+            if catalog.is_mcp_tool(tool_name):
+                return ToolResult(ok=False, output=f"MCP tool {tool_name} is not discovered")
+            return ToolResult(ok=False, output=f"{tool_name} is not discovered")
         tool = self.find(tool_name)
         if tool is None:
             return ToolResult(ok=False, output=f"Unknown tool: {tool_name}")

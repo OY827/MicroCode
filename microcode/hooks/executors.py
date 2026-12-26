@@ -101,43 +101,41 @@ def _http_request(action: Action, ctx: HookContext) -> ActionResult:
 def execute_agent(action: Action, ctx: HookContext, runtime: Any = None) -> ActionResult:
     if runtime is None or runtime.model is None:
         return ActionResult(output="agent executor missing model", success=False)
-    from microcode.agent.loop import run_agent_turn
-    from microcode.tools import create_fork_tool_registry
+    from microcode.agents.executor import _nested_context, run_skill_or_hook_agent
 
     prompt = ctx.expand(action.prompt)
     tools = runtime.tools
     if tools is None:
         return ActionResult(output="agent executor missing tools", success=False)
-    child_tools = create_fork_tool_registry(tools, plan_only=runtime.plan_only)
     messages = [{"role": "user", "content": prompt}]
     previous_nested = bool(getattr(runtime, "nested_agent", False))
     runtime.nested_agent = True
     try:
-        result = run_agent_turn(
-            model=runtime.model,
-            tools=child_tools,
+        text = run_skill_or_hook_agent(
             messages=messages,
-            cwd=runtime.cwd,
+            context=_nested_context(
+                cwd=runtime.cwd,
+                model=runtime.model,
+                permission_mode=runtime.permission_mode,
+                plan_only=runtime.plan_only,
+                on_approve=runtime.on_approve,
+                on_revise_write=runtime.on_revise_write,
+                on_write_preview=runtime.on_write_preview,
+                permissions=runtime.permissions,
+                tape=runtime.tape,
+            ),
+            parent_tools=tools,
             max_steps=AGENT_MAX_STEPS,
-            permissions=None if runtime.plan_only else runtime.permissions,
-            permission_mode="read" if runtime.plan_only else runtime.permission_mode,
             plan_only=runtime.plan_only,
-            tape=runtime.tape.spawn() if runtime.tape is not None else None,
-            on_approve=None if runtime.plan_only else runtime.on_approve,
-            on_revise_write=None if runtime.plan_only else runtime.on_revise_write,
-            on_ask_user=runtime.on_ask_user,
-            on_write_preview=runtime.on_write_preview,
+            permission_mode=runtime.permission_mode,
+            prefix="hook",
+            on_ask_user=None if runtime.plan_only else runtime.on_ask_user,
             on_event=runtime.on_event,
         )
     except Exception as error:  # noqa: BLE001
         return ActionResult(output=str(error), success=False)
     finally:
         runtime.nested_agent = previous_nested
-    text = ""
-    for item in reversed(result):
-        if item.get("role") == "assistant" and str(item.get("content") or "").strip():
-            text = str(item.get("content") or "")
-            break
     return ActionResult(output=text, success=True)
 
 

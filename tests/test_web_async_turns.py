@@ -228,4 +228,4 @@ def test_web_connects_mcp_at_startup() -> None:
     turn_src = (root / "microcode" / "server" / "turns.py").read_text(encoding="utf-8")
     assert "connect_mcp" in server
     assert "attach_mcp_tools" in turn_src
-    assert "create_default_tool_registry()" in turn_src
+    assert "create_default_tool_registry(" in turn_src

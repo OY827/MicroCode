@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import queue
 import sys
+import threading
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -58,6 +60,48 @@ from microcode.tools.registry import ToolRegistry
 from microcode.agent.tape import format_tape, open_turn_tape, parse_tape_args, tape_path
 from microcode.types import ChatMessage, ModelAdapter
 from microcode.model.usage import UsageLedger
+
+_ACTIVE_CLI_HUB: "_CliStdinHub | None" = None
+
+
+def read_cli_line() -> str:
+    hub = _ACTIVE_CLI_HUB
+    if hub is not None:
+        return hub.readline()
+    return sys.stdin.readline()
+
+
+class _CliStdinHub:
+    """Own CLI stdin so /bg can be typed while a turn is running."""
+
+    def __init__(self, cwd: str) -> None:
+        self.cwd = cwd
+        self.turn_active = False
+        self._lines: queue.Queue[str] = queue.Queue()
+        self._thread = threading.Thread(target=self._read_loop, daemon=True)
+        self._thread.start()
+
+    def readline(self) -> str:
+        return self._lines.get()
+
+    def _read_loop(self) -> None:
+        while True:
+            line = sys.stdin.readline()
+            if line == "":
+                self._lines.put(line)
+                return
+            if self.turn_active and line.strip() == "/bg":
+                from microcode.agents.tasks import get_task_manager
+
+                moved = get_task_manager(self.cwd).request_background()
+                print(
+                    "Moved the foreground sub-agent to the background."
+                    if moved
+                    else "No foreground sub-agent is running.",
+                    file=sys.stderr,
+                )
+                continue
+            self._lines.put(line)
 
 
 def _handle_replay(
@@ -604,6 +648,14 @@ def apply_local_command(
             handled=True,
             output=jobs.format() if jobs is not None else "No job list.",
         )
+    if local == "bg":
+        from microcode.agents.tasks import get_task_manager
+
+        moved = get_task_manager(cwd).request_background()
+        return LocalCommandResult(
+            handled=True,
+            output="Moved the foreground sub-agent to the background." if moved else "No foreground sub-agent is running.",
+        )
     if local == "readiness":
         return LocalCommandResult(handled=True, output=build_readiness_report().format())
     if local == "init":
@@ -977,6 +1029,37 @@ def _finish_user_turn(
     return next_messages
 
 
+def _run_repl_turn(*, hub: _CliStdinHub | None, **kwargs: Any) -> list[ChatMessage]:
+    if hub is None:
+        return run_user_turn(**kwargs)
+    from microcode.agent.cancel import TurnCancel
+
+    token = TurnCancel()
+    box: dict[str, Any] = {}
+
+    def worker() -> None:
+        try:
+            box["value"] = run_user_turn(cancel=token, **kwargs)
+        except BaseException as error:  # noqa: BLE001
+            box["error"] = error
+
+    hub.turn_active = True
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    try:
+        while thread.is_alive():
+            thread.join(0.05)
+    except KeyboardInterrupt:
+        token.cancel()
+        thread.join()
+        raise
+    finally:
+        hub.turn_active = False
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
 def run_repl(
     *,
     model: ModelAdapter,
@@ -1007,7 +1090,14 @@ def run_repl(
 ) -> list[ChatMessage]:
     """Keep asking for user input until /exit. Reuses the same messages list."""
 
-    read = read_line or (lambda: sys.stdin.readline())
+    global _ACTIVE_CLI_HUB
+    hub = None
+    if read_line is None:
+        hub = _CliStdinHub(cwd)
+        _ACTIVE_CLI_HUB = hub
+        read = hub.readline
+    else:
+        read = read_line
     current = list(messages)
     current_model = model
     ledger = usage
@@ -1100,7 +1190,8 @@ def run_repl(
                     print(f"{shortcut.tool_name} [{flag}]\n{result.output}", file=sys.stderr)
                     continue
 
-            current = run_user_turn(
+            current = _run_repl_turn(
+                hub=hub,
                 model=current_model,
                 tools=tools,
                 messages=current,
@@ -1129,6 +1220,7 @@ def run_repl(
             )
         return current
     finally:
+        _ACTIVE_CLI_HUB = None
         if jobs is not None:
             report = jobs.kill_all()
             if report != "No running jobs.":

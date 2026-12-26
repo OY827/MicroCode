@@ -105,8 +105,11 @@ BUILTIN_TOOL_NAMES = {
     "web_fetch",
     "web_search",
     "load_skill",
-    "explore",
-    "task",
+    "ToolSearch",
+    "TaskList",
+    "TaskGet",
+    "TaskCreate",
+    "TaskUpdate",
 }
 
 

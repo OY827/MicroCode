@@ -424,6 +424,54 @@ def test_submit_line_exit() -> None:
     assert submit_line(ctx, state, "/exit", lambda: None) is True
 
 
+def test_tui_defined_agent_returns_summary(tmp_path) -> None:
+    from microcode.tools import create_default_tool_registry
+    from microcode.tools.registry import ToolContext
+    from microcode.types import AgentStep
+
+    class ExploreThenAnswer:
+        def next(self, messages, on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+            if any(item.get("role") == "tool_result" and item.get("toolName") == "Agent" for item in messages):
+                return AgentStep(type="assistant", content="tui parent done")
+            if any(item.get("role") == "tool_result" and item.get("toolName") == "ToolSearch" for item in messages):
+                return AgentStep(
+                    type="tool_calls",
+                    calls=[
+                        {
+                            "id": "2",
+                            "toolName": "Agent",
+                            "input": {
+                                "description": "search",
+                                "prompt": "look",
+                                "subagent_type": "explore",
+                            },
+                        }
+                    ],
+                )
+            if messages and messages[-1].get("role") == "user" and "discover-agent" in str(messages[-1].get("content")):
+                return AgentStep(
+                    type="tool_calls",
+                    calls=[{"id": "1", "toolName": "ToolSearch", "input": {"query": "select:Agent"}}],
+                )
+            return AgentStep(type="assistant", content="found notes")
+
+    (tmp_path / "notes.txt").write_text("hello\n", encoding="utf-8")
+    tools = create_default_tool_registry()
+    ctx = TuiContext(
+        model=ExploreThenAnswer(),
+        tools=tools,
+        messages=[{"role": "system", "content": "sys"}],
+        cwd=str(tmp_path),
+    )
+    state = ScreenState()
+    _run_turn(ctx, state, "discover-agent explore look", lambda: None)
+    assert any(entry.kind == "assistant" and "tui parent done" in entry.body for entry in state.transcript)
+    assert any(
+        item.get("role") == "tool_result" and "found notes" in str(item.get("content") or "")
+        for item in ctx.messages
+    )
+
+
 def test_apply_local_command_help_and_unknown_passthrough() -> None:
     result = apply_local_command(
         "/help",

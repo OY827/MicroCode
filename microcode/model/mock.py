@@ -52,7 +52,28 @@ class MockModelAdapter:
                     type="assistant",
                     content=f"File contents:\n\n{content}",
                 )
-            if last_call in {"explore", "task"}:
+            user_text = _last_user_text(messages)
+            if last_call == "ToolSearch" and user_text.startswith("discover-agent "):
+                payload = user_text[len("discover-agent ") :].strip()
+                agent_type, _, prompt = payload.partition(" ")
+                if not prompt.strip():
+                    prompt = payload
+                    agent_type = "explore"
+                return AgentStep(
+                    type="tool_calls",
+                    calls=[
+                        {
+                            "id": "mock-2",
+                            "toolName": "Agent",
+                            "input": {
+                                "description": prompt.strip(),
+                                "prompt": prompt.strip(),
+                                "subagent_type": agent_type.strip() or "explore",
+                            },
+                        }
+                    ],
+                )
+            if last_call in {"explore", "task", "Agent"}:
                 return AgentStep(
                     type="assistant",
                     content=f"Explore summary:\n\n{content}",
@@ -182,33 +203,14 @@ class MockModelAdapter:
                 calls=[{"id": "mock-1", "toolName": "git", "input": tool_input}],
             )
 
-        if user_text.startswith("/explore "):
+        if user_text.startswith("discover-agent "):
             return AgentStep(
                 type="tool_calls",
                 calls=[
                     {
                         "id": "mock-1",
-                        "toolName": "explore",
-                        "input": {"task": user_text[len("/explore ") :].strip()},
-                    }
-                ],
-            )
-
-        if user_text.startswith("/task "):
-            payload = user_text[len("/task ") :].strip()
-            agent_type, separator, prompt = payload.partition(" ")
-            if agent_type not in {"explore", "plan", "general"} or not prompt.strip():
-                return AgentStep(
-                    type="assistant",
-                    content="Usage: /task <explore|plan|general> <prompt>",
-                )
-            return AgentStep(
-                type="tool_calls",
-                calls=[
-                    {
-                        "id": "mock-1",
-                        "toolName": "task",
-                        "input": {"description": prompt.strip(), "prompt": prompt.strip(), "agent_type": agent_type},
+                        "toolName": "ToolSearch",
+                        "input": {"query": "select:Agent"},
                     }
                 ],
             )

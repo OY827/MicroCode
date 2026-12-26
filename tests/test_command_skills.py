@@ -404,6 +404,16 @@ def test_fork_cannot_call_task_or_explore(tmp_path: Path) -> None:
                     type="tool_calls",
                     calls=[{"id": "2", "toolName": "explore", "input": {"prompt": "nested"}}],
                 ),
+                AgentStep(
+                    type="tool_calls",
+                    calls=[
+                        {
+                            "id": "3",
+                            "toolName": "Agent",
+                            "input": {"description": "nested", "prompt": "nested"},
+                        }
+                    ],
+                ),
                 AgentStep(type="assistant", content="no nested agents"),
             ]
         ),
@@ -418,6 +428,7 @@ def test_fork_cannot_call_task_or_explore(tmp_path: Path) -> None:
     assert messages[-1]["content"] == "no nested agents"
     assert not any(item.get("toolName") in {"task", "explore"} for item in messages)
     assert any("Unknown tool" in item or "task" in item.lower() or "explore" in item.lower() for item in outputs)
+    assert any("Unknown tool" in item or "Agent" in item for item in outputs)
 
 
 def test_inline_skill_pairs_on_graph_and_loop(tmp_path: Path, monkeypatch) -> None:

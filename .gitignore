@@ -10,6 +10,8 @@ node_modules/
 .microcode/*
 !.microcode/permissions.yaml
 !.microcode/hooks.yaml
+!.microcode/agents/
+!.microcode/agents/**
 evaluation/results/
 evaluation/work/
 logs/

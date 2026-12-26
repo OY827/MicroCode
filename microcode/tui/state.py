@@ -61,6 +61,7 @@ class ScreenState:
     resolve_approval: Callable[[str], None] | None = None
     resolve_ask: Callable[[str], None] | None = None
     cancel_turn: Callable[[], None] | None = None
+    background_turn: Callable[[], None] | None = None
 
     def push(
         self,
