@@ -6,8 +6,15 @@ from microcode.types import AgentStep, ChatMessage
 def _last_user_text(messages: list[ChatMessage]) -> str:
     for message in reversed(messages):
         if message.get("role") == "user":
-            return str(message.get("content", "")).strip()
+            return _task_text(str(message.get("content", "")).strip())
     return ""
+
+
+def _task_text(text: str) -> str:
+    marker = "[/WORKTREE CONTEXT]"
+    if marker in text:
+        return text.split(marker, 1)[1].strip()
+    return text
 
 
 def _last_tool_result(messages: list[ChatMessage]) -> ChatMessage | None:
@@ -53,23 +60,30 @@ class MockModelAdapter:
                     content=f"File contents:\n\n{content}",
                 )
             user_text = _last_user_text(messages)
-            if last_call == "ToolSearch" and user_text.startswith("discover-agent "):
-                payload = user_text[len("discover-agent ") :].strip()
+            worktree_discover = user_text.startswith("discover-agent-worktree ")
+            if last_call == "ToolSearch" and (
+                user_text.startswith("discover-agent ") or worktree_discover
+            ):
+                prefix = "discover-agent-worktree " if worktree_discover else "discover-agent "
+                payload = user_text[len(prefix) :].strip()
                 agent_type, _, prompt = payload.partition(" ")
                 if not prompt.strip():
                     prompt = payload
                     agent_type = "explore"
+                agent_input = {
+                    "description": prompt.strip(),
+                    "prompt": prompt.strip(),
+                    "subagent_type": agent_type.strip() or "explore",
+                }
+                if worktree_discover:
+                    agent_input["isolation"] = "worktree"
                 return AgentStep(
                     type="tool_calls",
                     calls=[
                         {
                             "id": "mock-2",
                             "toolName": "Agent",
-                            "input": {
-                                "description": prompt.strip(),
-                                "prompt": prompt.strip(),
-                                "subagent_type": agent_type.strip() or "explore",
-                            },
+                            "input": agent_input,
                         }
                     ],
                 )
@@ -203,7 +217,7 @@ class MockModelAdapter:
                 calls=[{"id": "mock-1", "toolName": "git", "input": tool_input}],
             )
 
-        if user_text.startswith("discover-agent "):
+        if user_text.startswith("discover-agent ") or user_text.startswith("discover-agent-worktree "):
             return AgentStep(
                 type="tool_calls",
                 calls=[

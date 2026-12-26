@@ -46,7 +46,8 @@ def invoke_tool(
     from microcode.agents.runtime import bind_turn
 
     bind_turn(tools=tools, plan_only=plan_only)
-    runtime = current_runtime() or get_runtime(context.cwd)
+    control_cwd = context.control_root() if hasattr(context, "control_root") else context.cwd
+    runtime = current_runtime() or get_runtime(control_cwd)
     runtime.tape = context.tape
     runtime.tools = tools
     runtime.permissions = context.permissions
@@ -60,7 +61,7 @@ def invoke_tool(
     result = tools.execute(tool_name, input_data, context)
     fire(
         "post_tool_use",
-        cwd=context.cwd,
+        cwd=control_cwd,
         runtime=runtime,
         tool_name=tool_name,
         tool_args=args,
@@ -69,7 +70,7 @@ def invoke_tool(
     if result.ok and tool_name in WRITE_TOOLS:
         fire(
             "file_change",
-            cwd=context.cwd,
+            cwd=control_cwd,
             runtime=runtime,
             tool_name=tool_name,
             tool_args=args,

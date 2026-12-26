@@ -12,10 +12,17 @@ def _validate(input_data: dict) -> dict:
     return {"name": name.strip()}
 
 
+def _skill_root(context) -> str:
+    if hasattr(context, "control_root"):
+        return str(context.control_root() or "")
+    return str(getattr(context, "control_cwd", "") or getattr(context, "cwd", "") or "")
+
+
 def _run(input_data: dict, context) -> ToolResult:
-    skill = read_skill(context.cwd, input_data["name"])
+    root = _skill_root(context)
+    skill = read_skill(root, input_data["name"])
     if skill is None:
-        return ToolResult(ok=False, output=_unknown_skill_message(context.cwd, input_data["name"]))
+        return ToolResult(ok=False, output=_unknown_skill_message(root, input_data["name"]))
     output = "\n".join(
         [
             f"SKILL: {skill.name}",
@@ -24,7 +31,7 @@ def _run(input_data: dict, context) -> ToolResult:
             skill.content,
         ]
     )
-    activate_skill(context.cwd, skill.name, output)
+    activate_skill(root, skill.name, output)
     return ToolResult(ok=True, output=output)
 
 

@@ -84,6 +84,10 @@ class ToolContext:
     cancel: Any = None
     on_tool_output: Callable[[str], None] | None = None
     permission_error: str | None = None
+    control_cwd: str = ""
+
+    def control_root(self) -> str:
+        return str(self.control_cwd or self.cwd)
 
     def approve(
         self,
@@ -128,7 +132,7 @@ class ToolContext:
 
         fire(
             "permission_request",
-            cwd=self.cwd,
+            cwd=self.control_root(),
             tool_name=tool or "",
             message=summary,
         )
@@ -186,7 +190,7 @@ class ToolContext:
 
         fire(
             "permission_request",
-            cwd=self.cwd,
+            cwd=self.control_root(),
             tool_name=tool or "",
             file_path=path,
             message=f"Write {path}?",
@@ -617,7 +621,8 @@ class ToolRegistry:
 
     def execute(self, tool_name: str, input_data: Any, context: ToolContext) -> ToolResult:
         if getattr(context, "cwd", None):
-            self.cwd = str(context.cwd)
+            root = context.control_root() if hasattr(context, "control_root") else context.cwd
+            self.cwd = str(root)
         catalog = self.mcp_catalog
         if catalog is not None and catalog.is_hidden(tool_name):
             if catalog.is_mcp_tool(tool_name):

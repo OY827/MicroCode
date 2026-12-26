@@ -229,8 +229,10 @@ def main(argv: list[str] | None = None) -> int:
     for warning in command_load_warnings():
         print(warning, file=sys.stderr)
     from microcode.hooks.runtime import start_process_hooks
+    from microcode.worktree.cleanup import cleanup_stale_worktrees
 
     start_process_hooks(cwd)
+    cleanup_stale_worktrees(cwd)
     tools = create_default_tool_registry(cwd)
     mcp = connect_mcp(cwd)
     attach_mcp_tools(tools, mcp)

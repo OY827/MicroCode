@@ -95,6 +95,7 @@ def run_graph_turn(
     recovery_state: RecoveryState | None = None,
     compact_breaker: CompactBreaker | None = None,
     nested: bool = False,
+    tool_cwd: str | None = None,
 ) -> list[ChatMessage]:
     """One user turn on a LangGraph. Nodes return only new messages.
 
@@ -108,6 +109,7 @@ def run_graph_turn(
             tools=tools,
             messages=messages,
             cwd=cwd,
+            tool_cwd=tool_cwd,
             max_steps=max_steps,
             on_tool_start=on_tool_start,
             on_tool_result=on_tool_result,
@@ -172,6 +174,7 @@ async def arun_graph_turn(
     recovery_state: RecoveryState | None = None,
     compact_breaker: CompactBreaker | None = None,
     nested: bool = False,
+    tool_cwd: str | None = None,
 ) -> list[ChatMessage]:
     """Async default-graph turn. CLI / TUI keep calling the sync wrapper."""
 
@@ -179,6 +182,7 @@ async def arun_graph_turn(
         model=model,
         tools=tools,
         cwd=cwd,
+        tool_cwd=tool_cwd,
         max_steps=max_steps,
         on_tool_start=on_tool_start,
         on_tool_result=on_tool_result,
@@ -401,6 +405,7 @@ def compile_turn_graph(
     replacement_state: ContentReplacementState | None = None,
     recovery_state: RecoveryState | None = None,
     compact_breaker: CompactBreaker | None = None,
+    tool_cwd: str | None = None,
 ):
     """Compile the model/tool graph. Sub-agents invoke their own copy."""
 
@@ -427,9 +432,12 @@ def compile_turn_graph(
             payload["detail"] = detail
         emit(payload)
 
+    resolved_tool_cwd = tool_cwd or cwd
+
     def context() -> ToolContext:
         return ToolContext(
-            cwd=cwd,
+            cwd=resolved_tool_cwd,
+            control_cwd=cwd,
             on_write_preview=on_write_preview,
             on_approve=on_approve,
             on_revise_write=on_revise_write,

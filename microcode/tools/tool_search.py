@@ -27,9 +27,12 @@ def make_tool_search(catalog: McpCatalog, registry: Any):
     def _run(input_data: dict, context: ToolContext) -> ToolResult:
         from microcode.tools.agent_tool import refresh_agent_tool
 
+        control = ""
+        if hasattr(context, "control_root"):
+            control = context.control_root()
         refresh_agent_tool(
             registry,
-            getattr(context, "cwd", None) or getattr(registry, "cwd", None),
+            control or getattr(context, "cwd", None) or getattr(registry, "cwd", None),
         )
         hits = catalog.search(input_data["query"], limit=int(input_data["max_results"]))
         catalog.mark_discovered([str(tool.name) for tool in hits])

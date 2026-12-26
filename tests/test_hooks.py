@@ -13,6 +13,7 @@ from microcode.hooks.conditions import parse_condition
 from microcode.hooks.executors import AGENT_MAX_STEPS, set_http_impl
 from microcode.hooks.loader import load_hooks
 from microcode.hooks.models import ActionResult, HookContext
+from microcode.hooks.invoke import invoke_tool
 from microcode.hooks.runtime import (
     messages_with_hook_prompts,
     reset_hooks,
@@ -23,6 +24,7 @@ from microcode.session.store import SessionStore
 from microcode.tools import create_default_tool_registry
 from microcode.tools.registry import ToolContext
 from microcode.types import AgentStep, ChatMessage
+from microcode.worktree.manager import WorktreeManager, reset_managers
 
 
 class CaptureModel:
@@ -857,6 +859,7 @@ def test_agent_action_cannot_nest_and_respects_plan_only(tmp_path: Path) -> None
         store=store,
     )
     assert any("Unknown tool: Agent" in item or "Agent" in item for item in model.outputs)
+    assert not (tmp_path / ".microcode" / "worktrees").exists()
 
     store, session = _session(tmp_path, plan_only=True)
     target = tmp_path / "blocked.txt"
@@ -933,6 +936,88 @@ def test_reject_reason_is_on_tape_and_tool_result(
         if line.strip()
     ]
     assert any(row.get("kind") == "hook" and row.get("id") == "no-vendor" and row.get("rejected") for row in rows)
+
+
+def test_worktree_write_still_runs_parent_hooks(tmp_path: Path) -> None:
+    import microcode.tools  # noqa: F401
+    import subprocess
+
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "microcode@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "MicroCode"], cwd=tmp_path, check=True)
+    (tmp_path / "README.md").write_text("hello\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text(".microcode/\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md", ".gitignore"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+    _write_hooks(
+        tmp_path / ".microcode" / "hooks.yaml",
+        [
+            {
+                "id": "mark-write",
+                "event": "post_tool_use",
+                "if": 'tool == "write_file"',
+                "action": {"type": "command", "command": _marker_command("hook-hit.txt")},
+            }
+        ],
+    )
+    reset_hooks()
+    reset_managers()
+    worktree = WorktreeManager(tmp_path).create("agent-hook0001")
+    result = invoke_tool(
+        create_default_tool_registry(),
+        "write_file",
+        {"path": "server.py", "content": "print('worktree')\n"},
+        ToolContext(cwd=worktree.path, control_cwd=str(tmp_path), permission_mode="yes"),
+    )
+    assert result.ok, result.output
+    assert (Path(worktree.path) / "server.py").read_text(encoding="utf-8") == "print('worktree')\n"
+    assert not (tmp_path / "server.py").exists()
+    assert (tmp_path / "hook-hit.txt").read_text(encoding="utf-8") == "hit"
+    assert not (Path(worktree.path) / "hook-hit.txt").exists()
+    reset_managers()
+    reset_hooks()
+
+
+def test_worktree_write_approval_runs_parent_permission_hooks(tmp_path: Path) -> None:
+    import microcode.tools  # noqa: F401
+    import subprocess
+
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "microcode@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "MicroCode"], cwd=tmp_path, check=True)
+    (tmp_path / "README.md").write_text("hello\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text(".microcode/\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md", ".gitignore"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+    _write_hooks(
+        tmp_path / ".microcode" / "hooks.yaml",
+        [
+            {
+                "id": "mark-perm",
+                "event": "permission_request",
+                "action": {"type": "command", "command": _marker_command("perm-hit.txt")},
+            }
+        ],
+    )
+    reset_hooks()
+    reset_managers()
+    worktree = WorktreeManager(tmp_path).create("agent-hook0002")
+    result = invoke_tool(
+        create_default_tool_registry(),
+        "write_file",
+        {"path": "server.py", "content": "print('worktree')\n"},
+        ToolContext(
+            cwd=worktree.path,
+            control_cwd=str(tmp_path),
+            permission_mode="ask",
+            on_approve=lambda _summary: True,
+        ),
+    )
+    assert result.ok, result.output
+    assert (tmp_path / "perm-hit.txt").read_text(encoding="utf-8") == "hit"
+    assert not (Path(worktree.path) / "perm-hit.txt").exists()
+    reset_managers()
+    reset_hooks()
 
 
 def test_messages_with_hook_prompts_does_not_add_system_role(tmp_path: Path) -> None:

@@ -523,6 +523,55 @@ def test_web_defined_agent_returns_summary(tmp_path, monkeypatch: pytest.MonkeyP
     assert "Explore summary" in text or "Explore summary" in joined or "notes.txt" in joined
 
 
+def test_web_worktree_agent_returns_cleanup_summary(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    _block_network(monkeypatch)
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "microcode@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "MicroCode"], cwd=tmp_path, check=True)
+    (tmp_path / "notes.txt").write_text("hello\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text(".microcode/\n", encoding="utf-8")
+    subprocess.run(["git", "add", "notes.txt", ".gitignore"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+    client = _live_client(create_app(str(tmp_path), mock=True))
+    session_id = _open_session(client)
+    events = _run_text(client, session_id, "discover-agent-worktree explore look")
+    text = _tokens(events)
+    messages = client.get(f"/api/sessions/{session_id}").json().get("messages") or []
+    joined = "\n".join(str(item.get("content") or "") for item in messages)
+    assert "Worktree cleaned up." in text or "Worktree cleaned up." in joined
+    assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "hello\n"
+
+
+def test_web_startup_cleans_stale_worktree(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    import time
+
+    from microcode.worktree.manager import WorktreeManager, reset_managers
+
+    _block_network(monkeypatch)
+    subprocess_init = __import__("subprocess")
+    subprocess_init.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess_init.run(["git", "config", "user.email", "microcode@example.com"], cwd=tmp_path, check=True)
+    subprocess_init.run(["git", "config", "user.name", "MicroCode"], cwd=tmp_path, check=True)
+    (tmp_path / "notes.txt").write_text("hello\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text(".microcode/\n", encoding="utf-8")
+    subprocess_init.run(["git", "add", "notes.txt", ".gitignore"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess_init.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+    stale = WorktreeManager(tmp_path).create("agent-22222222")
+    reset_managers()
+    stamp = time.time() - 25 * 3600
+    os.utime(stale.path, (stamp, stamp))
+    client = _live_client(create_app(str(tmp_path), mock=True))
+    try:
+        assert client.get("/api/health").status_code in {200, 404}
+        assert not Path(stale.path).exists()
+    finally:
+        client.close()
+        reset_managers()
+
+
 def test_web_prompt_and_plan_task_store_constructed_user_text(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

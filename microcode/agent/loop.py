@@ -325,6 +325,7 @@ def _run_loop_body(
                     call["input"],
                     ToolContext(
                         cwd=cwd,
+                        control_cwd=cwd,
                         on_write_preview=on_write_preview,
                         on_approve=on_approve,
                         on_revise_write=on_revise_write,

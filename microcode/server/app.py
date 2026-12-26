@@ -118,6 +118,9 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
         from microcode.hooks.runtime import shutdown_hooks, start_process_hooks
 
         start_process_hooks(root)
+        from microcode.worktree.cleanup import cleanup_stale_worktrees
+
+        cleanup_stale_worktrees(root)
         try:
             yield
         finally:

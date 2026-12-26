@@ -10,8 +10,11 @@ from microcode.session.checkpoint import (
 )
 from microcode.app.repl import run_repl, run_user_turn
 from microcode.session.store import SessionStore
+from microcode.hooks.invoke import invoke_tool
 from microcode.tools import create_default_tool_registry
+from microcode.tools.registry import ToolContext
 from microcode.types import AgentStep, ChatMessage
+from microcode.worktree.manager import WorktreeManager, reset_managers
 
 
 class ScriptedModel:
@@ -522,3 +525,43 @@ def test_repl_redo_command(tmp_path: Path) -> None:
     loaded = store.load(session.id)
     assert [item["id"] for item in loaded.checkpoints] == ["cp_1"]
     assert loaded.undone == []
+
+
+def test_undo_does_not_apply_worktree_writes_to_parent(tmp_path: Path) -> None:
+    import subprocess
+
+    import microcode.tools  # noqa: F401
+
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "microcode@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "MicroCode"], cwd=tmp_path, check=True)
+    (tmp_path / "server.py").write_text("print('main')\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text(".microcode/\n", encoding="utf-8")
+    subprocess.run(["git", "add", "server.py", ".gitignore"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+
+    store = SessionStore(tmp_path)
+    session = store.create(str(tmp_path), [{"role": "system", "content": "sys"}])
+    session.checkpoint = []
+    store.save(session)
+
+    reset_managers()
+    worktree = WorktreeManager(tmp_path).create("agent-undo0001")
+    written = invoke_tool(
+        create_default_tool_registry(),
+        "write_file",
+        {"path": "server.py", "content": "print('worktree')\n"},
+        ToolContext(
+            cwd=worktree.path,
+            control_cwd=str(tmp_path),
+            permission_mode="yes",
+            checkpoint=None,
+        ),
+    )
+    assert written.ok, written.output
+    (tmp_path / "server.py").write_text("print('parent-new')\n", encoding="utf-8")
+    report = undo_last_writes(session=session, store=store, cwd=str(tmp_path))
+    assert report == "Nothing to undo."
+    assert (tmp_path / "server.py").read_text(encoding="utf-8") == "print('parent-new')\n"
+    assert (Path(worktree.path) / "server.py").read_text(encoding="utf-8") == "print('worktree')\n"
+    reset_managers()

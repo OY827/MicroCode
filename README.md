@@ -2,7 +2,7 @@
 
 技术栈：Python / LangGraph / LangChain（Anthropic、OpenAI）/ MCP（stdio）/ 本地 JSON 记忆 / MiniLM
 
-用 LangGraph 编排编码任务，以模型节点和工具节点循环驱动：同一轮内可串联读文件、检索、改写和跑命令。只读工具并行执行，写操作保持串行。子 Agent 通过延迟加载的 `Agent` 工具启动。先用 `ToolSearch` 发现它。指定 `subagent_type` 走预定义的 explore / plan / general，留空则 Fork。定义放在项目 `.microcode/agents/`、用户目录 `$MICROCODE_HOME/agents/`（未设置时用 `~/.microcode/agents/`）和包内内置文件。Fork 和 `run_in_background` 在后台跑，完成后主对话写入 `<task-notification>`。`MICROCODE_ENABLE_VERIFICATION_AGENT` 打开后才加载 verification。停住的一轮记在 sqlite，下次从停住的节点继续。
+用 LangGraph 编排编码任务，以模型节点和工具节点循环驱动：同一轮内可串联读文件、检索、改写和跑命令。只读工具并行执行，写操作保持串行。子 Agent 通过延迟加载的 `Agent` 工具启动。先用 `ToolSearch` 发现它。指定 `subagent_type` 走预定义的 explore / plan / general，留空则 Fork。定义放在项目 `.microcode/agents/`、用户目录 `$MICROCODE_HOME/agents/`（未设置时用 `~/.microcode/agents/`）和包内内置文件。Fork 和 `run_in_background` 在后台跑，完成后主对话写入 `<task-notification>`。`MICROCODE_ENABLE_VERIFICATION_AGENT` 打开后才加载 verification。调用传入 `isolation: worktree`，或定义里写了该字段时，子 Agent 在 `.microcode/worktrees/` 的独立 Git Worktree 中改文件。没有有效改动时删除该树并返回 `Worktree cleaned up.`；有改动时保留路径和分支，返回 `Worktree kept at <path> on branch <branch>. Review before merge.`。合并不做内置工具。停住的一轮记在 sqlite，下次从停住的节点继续。
 
 记忆按 user / project / local 分范围，并按冷热分层。检索用 all-MiniLM-L6-v2 向量、BM25 与 TF-IDF 融合，再由模型精排，只把与当前问题相关的笔记注入上下文。新开会话不带旧消息。
 

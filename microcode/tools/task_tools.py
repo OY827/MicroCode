@@ -6,6 +6,12 @@ from microcode.agents.tasks import get_task_manager
 from microcode.tools.registry import ToolResult, make_tool
 
 
+def _control_cwd(context) -> str:
+    if hasattr(context, "control_root"):
+        return context.control_root()
+    return str(getattr(context, "control_cwd", "") or context.cwd)
+
+
 def _task_payload(task) -> dict:
     return {
         "id": task.id,
@@ -20,14 +26,14 @@ def _task_payload(task) -> dict:
 
 def make_task_tools():
     def list_run(_input, context):
-        tasks = [_task_payload(item) for item in get_task_manager(context.cwd).list()]
+        tasks = [_task_payload(item) for item in get_task_manager(_control_cwd(context)).list()]
         return ToolResult(ok=True, output=json.dumps(tasks, ensure_ascii=False))
 
     def get_run(input_data, context):
         task_id = str(input_data.get("id") or input_data.get("task_id") or "").strip()
         if not task_id:
             raise ValueError("id is required")
-        task = get_task_manager(context.cwd).get(task_id)
+        task = get_task_manager(_control_cwd(context)).get(task_id)
         if task is None:
             return ToolResult(ok=False, output=f"Unknown task: {task_id}")
         return ToolResult(ok=True, output=json.dumps(_task_payload(task), ensure_ascii=False))
@@ -35,7 +41,7 @@ def make_task_tools():
     def create_run(input_data, context):
         name = str(input_data.get("name") or "task").strip() or "task"
         agent_type = str(input_data.get("agent_type") or "general").strip() or "general"
-        task = get_task_manager(context.cwd).create(
+        task = get_task_manager(_control_cwd(context)).create(
             name=name,
             agent_type=agent_type,
             background=True,
@@ -51,7 +57,7 @@ def make_task_tools():
         for key in ("name", "status", "result", "error"):
             if key in input_data and input_data[key] is not None:
                 fields[key] = input_data[key]
-        task = get_task_manager(context.cwd).update(task_id, **fields)
+        task = get_task_manager(_control_cwd(context)).update(task_id, **fields)
         if task is None:
             return ToolResult(ok=False, output=f"Unknown task: {task_id}")
         return ToolResult(ok=True, output=json.dumps(_task_payload(task), ensure_ascii=False))

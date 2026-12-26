@@ -495,3 +495,70 @@ def test_plan_only_allows_explore_and_blocks_fork(tmp_path: Path) -> None:
         on_tool_result=lambda _name, output, _error: general_blocked.append(str(output)),
     )
     assert any("plan-only" in item.lower() or "Close plan-only" in item for item in general_blocked)
+
+    store, session = _session(tmp_path, plan_only=True)
+    isolated_blocked: list[str] = []
+    run_user_turn(
+        model=ScriptedModel(
+            [
+                AgentStep(
+                    type="tool_calls",
+                    calls=[
+                        {
+                            "id": "4",
+                            "toolName": "Agent",
+                            "input": {
+                                "description": "edit",
+                                "prompt": "change",
+                                "subagent_type": "general",
+                                "isolation": "worktree",
+                            },
+                        }
+                    ],
+                ),
+                AgentStep(type="assistant", content="still planning"),
+            ]
+        ),
+        tools=tools,
+        messages=session.messages,
+        user_text="edit isolated",
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+        on_tool_result=lambda _name, output, _error: isolated_blocked.append(str(output)),
+    )
+    assert any("plan-only" in item.lower() or "Close plan-only" in item for item in isolated_blocked)
+    assert not (tmp_path / ".microcode" / "worktrees").exists()
+
+    store, session = _session(tmp_path, plan_only=True)
+    fork_blocked: list[str] = []
+    run_user_turn(
+        model=ScriptedModel(
+            [
+                AgentStep(
+                    type="tool_calls",
+                    calls=[
+                        {
+                            "id": "5",
+                            "toolName": "Agent",
+                            "input": {
+                                "description": "fork",
+                                "prompt": "change files",
+                                "isolation": "worktree",
+                            },
+                        }
+                    ],
+                ),
+                AgentStep(type="assistant", content="still planning"),
+            ]
+        ),
+        tools=tools,
+        messages=session.messages,
+        user_text="fork isolated",
+        cwd=str(tmp_path),
+        session=session,
+        store=store,
+        on_tool_result=lambda _name, output, _error: fork_blocked.append(str(output)),
+    )
+    assert any("plan-only" in item.lower() or "Close plan-only" in item for item in fork_blocked)
+    assert not (tmp_path / ".microcode" / "worktrees").exists()

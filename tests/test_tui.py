@@ -472,6 +472,32 @@ def test_tui_defined_agent_returns_summary(tmp_path) -> None:
     )
 
 
+def test_tui_worktree_agent_returns_cleanup_summary(tmp_path) -> None:
+    import subprocess
+
+    from microcode.tools import create_default_tool_registry
+
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "microcode@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "MicroCode"], cwd=tmp_path, check=True)
+    (tmp_path / "notes.txt").write_text("hello\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text(".microcode/\n", encoding="utf-8")
+    subprocess.run(["git", "add", "notes.txt", ".gitignore"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+    tools = create_default_tool_registry()
+    ctx = TuiContext(
+        model=MockModelAdapter(),
+        tools=tools,
+        messages=[{"role": "system", "content": "sys"}],
+        cwd=str(tmp_path),
+    )
+    state = ScreenState()
+    _run_turn(ctx, state, "discover-agent-worktree explore look", lambda: None)
+    joined = "\n".join(str(item.get("content") or "") for item in ctx.messages)
+    assert "Worktree cleaned up." in joined
+    assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "hello\n"
+
+
 def test_apply_local_command_help_and_unknown_passthrough() -> None:
     result = apply_local_command(
         "/help",

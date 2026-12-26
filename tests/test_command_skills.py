@@ -344,6 +344,7 @@ def test_fork_none_hides_main_history_and_returns_assistant(tmp_path: Path) -> N
     assert turn[-1]["role"] == "assistant"
     assert turn[-1]["content"] == "fork review done"
     assert not any(item.get("role") == "tool_result" for item in turn[-2:])
+    assert not (tmp_path / ".microcode" / "worktrees").exists()
 
 
 def test_fork_recent_and_full_context(tmp_path: Path) -> None:

@@ -130,7 +130,8 @@ def test_agent_entry_and_deferred_search(tmp_path: Path) -> None:
         ToolContext(cwd=str(tmp_path), model=ScriptedModel([AgentStep(type="assistant", content="no")])),
     )
     assert not blocked.ok
-    assert "worktree" in blocked.output
+    assert "git" in blocked.output.lower() or "worktree" in blocked.output.lower()
+    assert not (tmp_path / ".microcode" / "worktrees").exists()
 
 
 def test_defined_explore_blank_conversation(tmp_path: Path) -> None:
