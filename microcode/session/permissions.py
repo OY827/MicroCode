@@ -65,14 +65,21 @@ def parse_rule(text: str) -> Rule:
     if match is None:
         raise ValueError(f"invalid rule: {raw}")
     tool = match.group("tool")
-    if tool.lower() == "bash":
-        raise ValueError("Bash alias is not accepted")
     effect: Effect = "deny" if match.group("deny") else "allow"
     pattern = match.group("pattern")
-    rendered = f"deny: {tool}({pattern})" if effect == "deny" else f"{tool}({pattern})"
     from microcode.workspace.mcp_wrapper import canonical_mcp_rule_tool
 
-    return Rule(tool=canonical_mcp_rule_tool(tool), pattern=pattern, effect=effect, raw=rendered)
+    canonical = canonical_command_rule_tool(canonical_mcp_rule_tool(tool))
+    rendered = f"deny: {canonical}({pattern})" if effect == "deny" else f"{canonical}({pattern})"
+    return Rule(tool=canonical, pattern=pattern, effect=effect, raw=rendered)
+
+
+def canonical_command_rule_tool(tool: str) -> str:
+    """Map the command tool onto Bash. Saved run_command(...) rules still match."""
+
+    if tool in {"run_command", "Bash", "bash"}:
+        return "Bash"
+    return tool
 
 
 def pattern_matches(pattern: str, text: str) -> bool:
@@ -92,12 +99,14 @@ def pattern_matches(pattern: str, text: str) -> bool:
 def match_layer(rules: list[Rule], tool: str, subject: str) -> Effect | None:
     matched_allow = False
     for rule in rules:
-        if rule.tool != tool:
+        if canonical_command_rule_tool(rule.tool) != canonical_command_rule_tool(tool):
             continue
         if not pattern_matches(rule.pattern, subject):
             continue
         if rule.effect == "deny":
             return "deny"
+        if ("*" in rule.pattern or "?" in rule.pattern) and _allow_blocked_by_shell_control(subject):
+            continue
         matched_allow = True
     return "allow" if matched_allow else None
 
@@ -386,7 +395,7 @@ class PermissionStore:
 def tool_subject(kind: Kind, key: str, tool: str | None = None) -> tuple[str, str]:
     subject = _normalize_key(kind, key)
     if tool:
-        return tool, subject
+        return canonical_command_rule_tool(tool), subject
     if kind == "write":
         return "write_file", subject
     return migrated_command(subject)
@@ -401,7 +410,13 @@ def migrated_command(key: str) -> tuple[str, str]:
         return "web_search", text[len("web_search ") :]
     if lowered.startswith("git "):
         return "git", text
-    return "run_command", text
+    return "Bash", text
+
+
+def _allow_blocked_by_shell_control(subject: str) -> bool:
+    from microcode.workspace.guard import has_shell_control
+
+    return has_shell_control(subject)
 
 
 def parse_approval(decision: Any) -> tuple[bool, str | None]:

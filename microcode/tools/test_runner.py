@@ -220,7 +220,7 @@ test_runner_tool = make_tool(
     description=(
         "Discover and run Python tests in the workspace (pytest if available, else unittest). "
         "Returns pass/fail counts and failure names. Use this after code changes instead of "
-        "guessing a pytest command. Use run_command for non-test scripts."
+        "guessing a pytest command. Use Bash for non-test scripts."
     ),
     input_schema={
         "type": "object",

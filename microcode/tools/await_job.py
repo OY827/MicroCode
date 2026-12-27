@@ -34,7 +34,7 @@ def _run(input_data: dict, context) -> ToolResult:
 await_job_tool = make_tool(
     name="await_job",
     description=(
-        "Wait for a background job started by run_command(background=true) and return "
+        "Wait for a background job started by Bash(background=true) and return "
         "its stdout/stderr/exit code. Pass the job_id from the start result."
     ),
     input_schema={

@@ -84,6 +84,32 @@ def _flags(args: list[str]) -> str:
     return "".join(arg[1:] for arg in args if arg.startswith("-")).lower()
 
 
+_DESTROY_WORD_RE = re.compile(
+    r"\b(?:format|mkfs(?:\.\w+)?|fdisk|diskpart|dd|shutdown|reboot)\b",
+    re.IGNORECASE,
+)
+_PIPE_TO_SHELL_RE = re.compile(
+    r"\b(?:curl|wget)\b[\s\S]*\|\s*(?:sudo\s+)?(?:(?:ba)?sh|zsh|dash|ksh|cmd|powershell|pwsh)\b",
+    re.IGNORECASE,
+)
+_DISK_REDIRECT_RE = re.compile(
+    r"(?:^|[\s])(?:>>?)\s*(?:/dev/(?:sd|hd|nvme|vd|xvd|mmcblk|disk)\S*"
+    r"|/dev/mapper/\S+"
+    r"|\\\\\.\\PhysicalDrive\d+"
+    r"|PhysicalDrive\d+)",
+    re.IGNORECASE,
+)
+_GIT_CLEAN_CMD_RE = re.compile(r"\bgit(?:\.exe)?\s+clean\b", re.IGNORECASE)
+_GIT_PUSH_CMD_RE = re.compile(r"\bgit(?:\.exe)?\s+push\b", re.IGNORECASE)
+_SEGMENT_SPLIT_RE = re.compile(r"\s*(?:\|\||&&|[|&;])\s*")
+
+
+def has_shell_control(command: str) -> bool:
+    """True when the line contains spec 05 shell control markers."""
+
+    return any(marker in (command or "") for marker in _UNSAFE_MARKERS)
+
+
 def refuse_command(command: str) -> str | None:
     """Why this line must not run. None means it may proceed (still asks the user)."""
 
@@ -94,56 +120,63 @@ def refuse_command(command: str) -> str | None:
         return "Refusing a multi-line command."
     if _FORK_BOMB_RE.search(raw):
         return "Refusing command: fork bomb"
-    try:
-        tokens = split_command_line(raw)
-    except ValueError as error:
-        return f"Could not split command: {error}"
-    if not tokens:
-        return "Command is empty."
-    for token in tokens:
-        if token in CONTROL_TOKENS or _CONTROL_TOKEN_RE.search(token):
-            return (
-                "Refusing shell chaining or redirection. "
-                "Run one program at a time (no |, &&, ;, or >)."
-            )
-    program = _program_name(tokens[0])
-    args = tokens[1:]
-    lowered = [arg.lower() for arg in args]
-    reason = _dangerous(program, args, lowered)
+    reason = _dangerous_line(raw)
     if reason:
         return f"Refusing command: {reason}"
     return None
 
 
-def _dangerous(program: str, args: list[str], lowered: list[str]) -> str | None:
-    line = " ".join([program, *lowered])
-    destroy = _DESTROY_RE.search(line)
+def _dangerous_line(raw: str) -> str | None:
+    if _PIPE_TO_SHELL_RE.search(raw):
+        return "download piped to a shell"
+    if _DISK_REDIRECT_RE.search(raw):
+        return "redirect overwrites a disk device"
+    destroy = _DESTROY_WORD_RE.search(raw)
     if destroy:
         return f"{destroy.group(0).lower()} can destroy the machine or disk"
-    if _RM_RE.search(line):
-        flags = _flags(args)
-        if "r" in flags and "f" in flags:
-            return "rm -rf"
-    if _WIN_DELETE_RE.search(line) and any(arg in {"/s", "/s/q", "/q/s"} for arg in lowered):
+    if _rm_rf_on_line(raw):
+        return "rm -rf"
+    lowered = raw.lower()
+    if re.search(r"\b(?:del|erase)\b", raw, re.IGNORECASE) and any(
+        flag in lowered for flag in ("/s", "/s/q", "/q/s")
+    ):
         return "recursive Windows delete"
-    if _WIN_RMDIR_RE.search(line) and "/s" in lowered:
+    if re.search(r"\b(?:rd|rmdir)\b", raw, re.IGNORECASE) and "/s" in lowered:
         return "recursive Windows rmdir"
-    if _CHMOD_RE.search(line) and any(arg.endswith("777") for arg in lowered):
+    if re.search(r"\bchmod\b", raw, re.IGNORECASE) and "777" in lowered:
         return "chmod 777"
-    if _GIT_RE.search(line):
-        if _GIT_RESET_HARD_RE.search(line):
+    if re.search(r"\bgit(?:\.exe)?\b", raw, re.IGNORECASE):
+        if _GIT_RESET_HARD_RE.search(raw):
             return "git reset --hard"
-        if _GIT_CLEAN_RE.search(line):
+        if _GIT_CLEAN_CMD_RE.search(raw):
             return "git clean"
-        if _GIT_PUSH_RE.search(line) and _GIT_FORCE_RE.search(line):
+        if _GIT_PUSH_CMD_RE.search(raw) and _GIT_FORCE_RE.search(raw):
             return "git push --force"
-    if _POWERSHELL_RE.search(line) and _POWERSHELL_ENCODED_RE.search(line):
+    if re.search(r"\b(?:powershell|pwsh)\b", raw, re.IGNORECASE) and _POWERSHELL_ENCODED_RE.search(raw):
         return "PowerShell encoded or invoke-expression"
     return None
 
 
+def _rm_rf_on_line(raw: str) -> bool:
+    if not re.search(r"\brm\b", raw, re.IGNORECASE):
+        return False
+    for segment in _SEGMENT_SPLIT_RE.split(raw):
+        try:
+            tokens = split_command_line(segment)
+        except ValueError:
+            tokens = segment.split()
+        if not tokens:
+            continue
+        if _program_name(tokens[0]) != "rm":
+            continue
+        flags = _flags(tokens[1:])
+        if "r" in flags and "f" in flags:
+            return True
+    return False
+
+
 def is_safe_command(command: str) -> bool:
-    """True when a run_command line matches the built-in read-only whitelist."""
+    """True when a Bash line matches the built-in read-only whitelist."""
 
     trimmed = (command or "").strip()
     if not trimmed:

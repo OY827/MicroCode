@@ -62,9 +62,14 @@ def test_glob_star_matches_slash_and_question_mark() -> None:
     assert not pattern_matches("notes.txt", "docs/notes.txt")
 
 
-def test_bash_alias_is_rejected() -> None:
-    with pytest.raises(ValueError, match="Bash"):
-        parse_rule("Bash(git *)")
+def test_bash_rule_is_accepted_and_run_command_maps_to_bash() -> None:
+    parsed = parse_rule("Bash(git *)")
+    assert parsed.tool == "Bash"
+    assert parsed.pattern == "git *"
+    legacy = parse_rule("deny: run_command(git status)")
+    assert legacy.tool == "Bash"
+    assert legacy.effect == "deny"
+    assert legacy.pattern == "git status"
 
 
 def test_unquoted_deny_yaml_mapping_is_accepted(tmp_path: Path) -> None:
@@ -284,7 +289,7 @@ def test_migrate_json_command_skips_next_prompt(tmp_path: Path) -> None:
     store = PermissionStore.load(tmp_path)
     asked: list[str] = []
     result = create_default_tool_registry().execute(
-        "run_command",
+        "Bash",
         {"command": command},
         ToolContext(
             cwd=str(tmp_path),
@@ -295,7 +300,7 @@ def test_migrate_json_command_skips_next_prompt(tmp_path: Path) -> None:
     assert result.ok
     assert asked == []
     local = yaml.safe_load((micro / "permissions.local.yaml").read_text(encoding="utf-8"))
-    assert f"run_command({command})" in local["rules"]
+    assert f"Bash({command})" in local["rules"]
     assert not (micro / "permissions.json").exists()
 
 

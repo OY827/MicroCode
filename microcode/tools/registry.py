@@ -122,7 +122,7 @@ class ToolContext:
             return False
         if decided is not None and decided.effect == "allow":
             return True
-        if (tool or "") == "run_command" and is_safe_command(key or ""):
+        if (tool or "") == "Bash" and is_safe_command(key or ""):
             return True
         if mode == "yes":
             return True
@@ -338,7 +338,7 @@ SUBAGENT_TIMEOUT_SECONDS = 120.0
 TIMEOUT_GRACE_SECONDS = 5.0
 MCP_INTERNAL_TIMEOUT_SECONDS = 60.0
 INTERNAL_TIMEOUT_LIMITS = {
-    "run_command": 120.0,
+    "Bash": 120.0,
     "test_runner": 180.0,
     "await_job": 120.0,
     "git": 30.0,

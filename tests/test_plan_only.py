@@ -380,7 +380,7 @@ def test_plan_only_fork_cannot_write_or_run_commands(tmp_path: Path) -> None:
                 ),
                 AgentStep(
                     type="tool_calls",
-                    calls=[{"id": "2", "toolName": "run_command", "input": {"command": "echo hi"}}],
+                    calls=[{"id": "2", "toolName": "Bash", "input": {"command": "echo hi"}}],
                 ),
                 AgentStep(type="assistant", content="fork stayed read-only"),
             ]

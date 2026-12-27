@@ -267,12 +267,12 @@ def test_conditions_match_tools_globs_and_windows_paths() -> None:
 def test_templates_expand_and_missing_vars_are_empty() -> None:
     ctx = HookContext(
         event_name="pre_tool_use",
-        tool_name="run_command",
+        tool_name="Bash",
         file_path="notes.txt",
         tool_args={"command": "pytest -q"},
     )
     text = ctx.expand("$TOOL_NAME $FILE_PATH $TOOL_ARGS.command $MESSAGE")
-    assert text == "run_command notes.txt pytest -q "
+    assert text == "Bash notes.txt pytest -q "
 
 
 def test_session_start_prompt_enters_system_not_history(tmp_path: Path) -> None:
@@ -1032,3 +1032,54 @@ def test_messages_with_hook_prompts_does_not_add_system_role(tmp_path: Path) -> 
     assert [item["role"] for item in updated] == ["system", "user"]
     assert "<hook-notification>" in updated[0]["content"]
     assert original[0]["content"] == "sys"
+
+
+def test_hook_conditions_do_not_map_run_command_to_bash(tmp_path: Path) -> None:
+    legacy = parse_condition('tool == "run_command"')
+    current = parse_condition('tool == "Bash"')
+    assert legacy is not None and current is not None
+    bash_ctx = HookContext(tool_name="Bash", tool_args={"command": "echo hi"})
+    assert not legacy.evaluate(bash_ctx)
+    assert current.evaluate(bash_ctx)
+
+    _write_hooks(
+        tmp_path / ".microcode" / "hooks.yaml",
+        [
+            {
+                "id": "legacy-name",
+                "event": "pre_tool_use",
+                "if": 'tool == "run_command"',
+                "reject": True,
+                "action": {"type": "prompt", "message": "legacy hook"},
+            }
+        ],
+    )
+    reset_hooks()
+    missed = invoke_tool(
+        create_default_tool_registry(),
+        "Bash",
+        {"command": "echo hi"},
+        ToolContext(cwd=str(tmp_path), permission_mode="yes"),
+    )
+    assert missed.ok
+    _write_hooks(
+        tmp_path / ".microcode" / "hooks.yaml",
+        [
+            {
+                "id": "bash-name",
+                "event": "pre_tool_use",
+                "if": 'tool == "Bash"',
+                "reject": True,
+                "action": {"type": "prompt", "message": "bash hook"},
+            }
+        ],
+    )
+    reset_hooks()
+    blocked = invoke_tool(
+        create_default_tool_registry(),
+        "Bash",
+        {"command": "echo hi"},
+        ToolContext(cwd=str(tmp_path), permission_mode="yes"),
+    )
+    assert not blocked.ok
+    assert "bash hook" in blocked.output

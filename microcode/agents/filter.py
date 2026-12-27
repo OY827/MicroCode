@@ -37,7 +37,7 @@ def filter_tool_names(
             kept = [name for name in kept if name in allowed]
     if explore:
         kept = [name for name in kept if name not in WRITE_TOOLS]
-        for extra in ("run_command", "git"):
+        for extra in ("Bash", "git"):
             if extra in names and extra not in kept:
                 kept.append(extra)
     if plan or verification:
@@ -113,7 +113,7 @@ def explore_command_allowed(tool_name: str, args: dict[str, Any]) -> bool:
     if tool_name == "git":
         action = str(args.get("action") or "").strip()
         return action in {"status", "diff", "log"}
-    if tool_name == "run_command":
+    if tool_name == "Bash":
         return is_safe_command(str(args.get("command") or ""))
     return True
 

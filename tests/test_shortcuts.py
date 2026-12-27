@@ -74,7 +74,7 @@ def test_parse_copy_move_delete_cmd() -> None:
     assert delete.tool_name == "batch_delete"
     assert delete.input_data == {"path": "pkg", "recursive": True}
     cmd = parse_tool_shortcut("/cmd pytest -q")
-    assert cmd.tool_name == "run_command"
+    assert cmd.tool_name == "Bash"
     assert cmd.input_data == {"command": "pytest -q"}
     nested = parse_tool_shortcut("/cmd src::pytest -q")
     assert nested.input_data == {"command": "pytest -q", "cwd": "src"}

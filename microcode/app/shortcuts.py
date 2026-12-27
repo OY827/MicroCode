@@ -148,7 +148,7 @@ def parse_tool_shortcut(text: str) -> ToolShortcut | str | None:
         tool_input = {"command": text}
         if workdir:
             tool_input["cwd"] = workdir
-        return ToolShortcut("run_command", tool_input)
+        return ToolShortcut("Bash", tool_input)
 
     return None
 
@@ -187,7 +187,7 @@ def execute_tool_shortcut(
         "batch_copy": "copy",
         "batch_move": "move",
         "batch_delete": "delete",
-        "run_command": "cmd",
+        "Bash": "cmd",
         "git": "git",
     }.get(shortcut.tool_name, shortcut.tool_name)
     fire("command_execute", cwd=cwd, command_name=command_name, message=command_name)

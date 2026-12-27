@@ -94,7 +94,7 @@ const EXPLORE_TOOLS = new Set([
 const EDIT_TOOLS = new Set([
   'write_file', 'edit_file', 'patch_file', 'batch_copy', 'batch_move', 'batch_delete',
 ])
-const RUN_TOOLS = new Set(['run_command', 'git', 'test_runner', 'await_job'])
+const RUN_TOOLS = new Set(['Bash', 'git', 'test_runner', 'await_job'])
 
 function phaseOf(name) {
   if (EXPLORE_TOOLS.has(name)) return 'Explored'

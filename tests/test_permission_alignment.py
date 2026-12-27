@@ -51,7 +51,7 @@ def _run_command(
     mode: str = "ask",
     asked: list[str] | None = None,
     approve: bool = False,
-    tool: str = "run_command",
+    tool: str = "Bash",
     payload: dict | None = None,
 ):
     seen = asked if asked is not None else []
@@ -161,12 +161,40 @@ def test_whitelist_git_statusfoo_still_asks(tmp_path: Path) -> None:
     assert asked
 
 
-def test_whitelist_does_not_skip_blacklist(tmp_path: Path) -> None:
+def test_whitelist_pipe_still_asks(tmp_path: Path) -> None:
     asked: list[str] = []
-    result = _run_command(tmp_path, "git status | cat", asked=asked, approve=True)
+    result = _run_command(tmp_path, "git status | cat", asked=asked, approve=False)
     assert not result.ok
-    assert "Refusing" in result.output
+    assert asked
+    assert "rejected" in result.output
+
+
+def test_wildcard_allow_skips_shell_control_and_exact_allow_keeps_chain(tmp_path: Path) -> None:
+    _init_git(tmp_path)
+    _write_yaml(tmp_path / ".microcode" / "permissions.local.yaml", ["Bash(git *)"])
+    asked: list[str] = []
+    allowed = _run_command(tmp_path, "git status -sb", asked=asked, approve=False)
+    assert allowed.ok
     assert asked == []
+    chained_asked: list[str] = []
+    chained = _run_command(
+        tmp_path,
+        "git status && echo hi",
+        asked=chained_asked,
+        approve=False,
+    )
+    assert not chained.ok
+    assert chained_asked
+    _write_yaml(
+        tmp_path / ".microcode" / "permissions.local.yaml",
+        ["Bash(echo hi && echo bye)"],
+    )
+    exact_asked: list[str] = []
+    exact = _run_command(tmp_path, "echo hi && echo bye", asked=exact_asked, approve=False)
+    assert exact.ok
+    assert exact_asked == []
+    assert "hi" in exact.output
+    assert "bye" in exact.output
 
 
 def test_whitelist_does_not_auto_allow_web_search(tmp_path: Path) -> None:
@@ -472,7 +500,7 @@ def test_modes_remain_ask_yes_read() -> None:
 def test_continue_turn_after_read_blocks_whitelist(tmp_path: Path) -> None:
     messages, model, asked = _turn_after_tool(
         tmp_path,
-        "run_command",
+        "Bash",
         {"command": "git status"},
         mode="read",
         approve=True,
@@ -507,7 +535,7 @@ def test_continue_turn_after_whitelist_deny(tmp_path: Path) -> None:
     _write_yaml(tmp_path / ".microcode" / "permissions.local.yaml", ["deny: run_command(git status)"])
     messages, model, asked = _turn_after_tool(
         tmp_path,
-        "run_command",
+        "Bash",
         {"command": "git status"},
         mode="ask",
         approve=True,

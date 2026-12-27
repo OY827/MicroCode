@@ -250,7 +250,7 @@ batch_copy_tool = make_tool(
     name="batch_copy",
     description=(
         "Copy a file or directory inside the workspace. Destination directories must not "
-        "already exist. Do not use run_command for cp."
+        "already exist. Do not use Bash for cp."
     ),
     input_schema={
         "type": "object",
@@ -267,7 +267,7 @@ batch_move_tool = make_tool(
     name="batch_move",
     description=(
         "Move or rename a file or directory inside the workspace. Fails if the destination "
-        "exists. Do not use run_command for mv."
+        "exists. Do not use Bash for mv."
     ),
     input_schema={
         "type": "object",
@@ -284,7 +284,7 @@ batch_delete_tool = make_tool(
     name="batch_delete",
     description=(
         "Delete a file, or a directory when recursive=true, inside the workspace. "
-        "Do not use run_command for rm."
+        "Do not use Bash for rm."
     ),
     input_schema={
         "type": "object",

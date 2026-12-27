@@ -189,26 +189,24 @@ def test_explore_hides_writes_and_blocks_unsafe_command(tmp_path: Path) -> None:
     names = set(child._tools)
     assert "write_file" not in names
     assert "read_file" in names
+    assert "Bash" in names
+    assert "run_command" not in names
     assert "Agent" not in names
     assert "ask_user" not in names
     bind_turn(nested=True, agent_type="explore", tools=child)
-    blocked = child.execute(
-        "run_command",
-        {"command": "echo hi"},
-        ToolContext(cwd=str(tmp_path), permission_mode="yes"),
-    )
-    # execute may wrap; invoke path is used by graph. Direct execute can still run.
     from microcode.hooks.invoke import invoke_tool
 
-    denied = invoke_tool(
-        child,
-        "run_command",
-        {"command": "rm -rf /"},
-        ToolContext(cwd=str(tmp_path), permission_mode="yes"),
-    )
+    context = ToolContext(cwd=str(tmp_path), permission_mode="yes")
+    allowed = invoke_tool(child, "Bash", {"command": "echo hi"}, context)
+    piped = invoke_tool(child, "Bash", {"command": "git status | cat"}, context)
+    unsafe = invoke_tool(child, "Bash", {"command": 'python -c "print(1)"'}, context)
+    denied = invoke_tool(child, "Bash", {"command": "rm -rf /"}, context)
     from microcode.agents.runtime import clear_turn
 
     clear_turn()
+    assert allowed.ok
+    assert not piped.ok
+    assert not unsafe.ok
     assert not denied.ok
 
 
@@ -517,7 +515,7 @@ def test_child_filters_model_alias_and_explore_git_approval(tmp_path: Path, monk
         [
             AgentStep(
                 type="tool_calls",
-                calls=[{"id": "g", "toolName": "run_command", "input": {"command": "git status"}}],
+                calls=[{"id": "g", "toolName": "Bash", "input": {"command": "git status"}}],
             ),
             AgentStep(type="assistant", content="status done"),
         ]
@@ -593,3 +591,34 @@ def test_bypass_cannot_skip_deny_and_definition_background(tmp_path: Path, monke
     assert not (tmp_path / "notes.txt").exists()
     names = {tool.name for tool in tools.list()}
     assert {"TaskCreate", "TaskUpdate", "TaskList", "TaskGet"} <= names
+
+
+def test_custom_agent_tool_lists_do_not_map_run_command(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("MICROCODE_HOME", str(tmp_path / "home"))
+    reset_loaders()
+    agents = tmp_path / ".microcode" / "agents"
+    _write_agent(agents, "legacy-allow", "use commands", description="legacy allow", tools="run_command")
+    _write_agent(agents, "bash-allow", "use commands", description="bash allow", tools="Bash")
+    _write_agent(
+        agents,
+        "legacy-deny",
+        "use commands",
+        description="legacy deny",
+        disallowedTools="run_command",
+    )
+    from microcode.agents.filter import build_child_registry
+
+    parent = create_default_tool_registry()
+    loader = get_loader(tmp_path)
+    legacy_allow = build_child_registry(
+        parent, definition=loader.get("legacy-allow"), background=False, agent_type="legacy-allow"
+    )
+    bash_allow = build_child_registry(
+        parent, definition=loader.get("bash-allow"), background=False, agent_type="bash-allow"
+    )
+    legacy_deny = build_child_registry(
+        parent, definition=loader.get("legacy-deny"), background=False, agent_type="legacy-deny"
+    )
+    assert "Bash" not in legacy_allow._tools
+    assert "Bash" in bash_allow._tools
+    assert "Bash" in legacy_deny._tools

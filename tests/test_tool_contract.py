@@ -97,7 +97,7 @@ BUILTIN_TOOL_NAMES = {
     "batch_move",
     "batch_delete",
     "git",
-    "run_command",
+    "Bash",
     "test_runner",
     "await_job",
     "todo_write",
@@ -121,6 +121,16 @@ def test_builtin_registry_lists_spec_tool_names() -> None:
     assert implements_tool(list_files_tool)
     names = {tool.name for tool in create_default_tool_registry().list()}
     assert names == BUILTIN_TOOL_NAMES
+    assert "Bash" in names
+    assert "run_command" not in names
+    from microcode.tools.run_command import bash_tool
+
+    assert bash_tool.name == "Bash"
+    assert "command" in bash_tool.input_schema["properties"]
+    assert "timeout" in bash_tool.input_schema["properties"]
+    assert "cwd" in bash_tool.input_schema["properties"]
+    assert "background" in bash_tool.input_schema["properties"]
+    assert create_default_tool_registry().find("run_command") is None
 
 
 def test_mcp_cli_adds_connected_tools_to_registry(tmp_path) -> None:

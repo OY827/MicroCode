@@ -254,10 +254,10 @@ def test_patch_file_respects_rejection(tmp_path: Path) -> None:
     assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == original
 
 
-def test_run_command_captures_stdout(tmp_path: Path) -> None:
+def test_bash_captures_stdout(tmp_path: Path) -> None:
     tools = create_default_tool_registry()
     result = tools.execute(
-        "run_command",
+        "Bash",
         {"command": 'python -c "print(123)"'},
         ToolContext(cwd=str(tmp_path)),
     )
@@ -266,11 +266,11 @@ def test_run_command_captures_stdout(tmp_path: Path) -> None:
     assert "exit_code: 0" in result.output
 
 
-def test_run_command_uses_workspace_cwd(tmp_path: Path) -> None:
+def test_bash_uses_workspace_cwd(tmp_path: Path) -> None:
     (tmp_path / "marker.txt").write_text("workspace-ok", encoding="utf-8")
     tools = create_default_tool_registry()
     result = tools.execute(
-        "run_command",
+        "Bash",
         {"command": 'python -c "print(open(\'marker.txt\', encoding=\'utf-8\').read())"'},
         ToolContext(cwd=str(tmp_path)),
     )
@@ -278,10 +278,10 @@ def test_run_command_uses_workspace_cwd(tmp_path: Path) -> None:
     assert "workspace-ok" in result.output
 
 
-def test_run_command_nonzero_exit_is_error(tmp_path: Path) -> None:
+def test_bash_nonzero_exit_is_error(tmp_path: Path) -> None:
     tools = create_default_tool_registry()
     result = tools.execute(
-        "run_command",
+        "Bash",
         {"command": 'python -c "raise SystemExit(2)"'},
         ToolContext(cwd=str(tmp_path)),
     )
@@ -289,15 +289,55 @@ def test_run_command_nonzero_exit_is_error(tmp_path: Path) -> None:
     assert "exit_code: 2" in result.output
 
 
-def test_run_command_times_out(tmp_path: Path) -> None:
+def test_bash_times_out(tmp_path: Path) -> None:
     tools = create_default_tool_registry()
     result = tools.execute(
-        "run_command",
+        "Bash",
         {"command": 'python -c "import time; time.sleep(5)"', "timeout": 1},
         ToolContext(cwd=str(tmp_path)),
     )
     assert not result.ok
     assert "timed out" in result.output
+
+
+def test_bash_runs_shell_chain(tmp_path: Path) -> None:
+    tools = create_default_tool_registry()
+    registry_names = {tool.name for tool in tools.list()}
+    assert "Bash" in registry_names
+    assert "run_command" not in registry_names
+    result = tools.execute(
+        "Bash",
+        {"command": "echo hi && echo bye"},
+        ToolContext(cwd=str(tmp_path), permission_mode="yes"),
+    )
+    assert result.ok
+    assert "hi" in result.output
+    assert "bye" in result.output
+    assert "exit_code: 0" in result.output
+
+
+def test_bash_cwd_cannot_escape_workspace(tmp_path: Path) -> None:
+    outside = tmp_path.parent
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "nested" / "marker.txt").write_text("inside-cwd", encoding="utf-8")
+    tools = create_default_tool_registry()
+    inside = tools.execute(
+        "Bash",
+        {
+            "command": 'python -c "print(open(\'marker.txt\', encoding=\'utf-8\').read())"',
+            "cwd": "nested",
+        },
+        ToolContext(cwd=str(tmp_path), permission_mode="yes"),
+    )
+    assert inside.ok
+    assert "inside-cwd" in inside.output
+    escaped = tools.execute(
+        "Bash",
+        {"command": "echo escaped", "cwd": str(outside)},
+        ToolContext(cwd=str(tmp_path), permission_mode="yes"),
+    )
+    assert not escaped.ok
+    assert "escapes workspace" in escaped.output.lower() or "workspace" in escaped.output.lower()
 
 
 def test_write_file_can_be_rejected(tmp_path: Path) -> None:
@@ -312,10 +352,10 @@ def test_write_file_can_be_rejected(tmp_path: Path) -> None:
     assert not (tmp_path / "hello.txt").exists()
 
 
-def test_run_command_can_be_rejected(tmp_path: Path) -> None:
+def test_bash_can_be_rejected(tmp_path: Path) -> None:
     tools = create_default_tool_registry()
     result = tools.execute(
-        "run_command",
+        "Bash",
         {"command": 'python -c "open(\'ran.txt\', \'w\').write(\'x\')"'},
         ToolContext(cwd=str(tmp_path), on_approve=lambda _summary: False),
     )

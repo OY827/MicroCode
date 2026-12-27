@@ -32,7 +32,7 @@ BACKGROUND_ALLOWLIST = frozenset(
         "write_file",
         "edit_file",
         "patch_file",
-        "run_command",
+        "Bash",
         "git",
         "web_search",
         "web_fetch",

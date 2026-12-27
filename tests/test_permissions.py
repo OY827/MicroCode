@@ -74,7 +74,7 @@ def test_store_round_trip(tmp_path: Path) -> None:
     assert loaded.is_allowed("command", "pytest -q")
     assert not loaded.is_allowed("command", "pytest")
     data = yaml.safe_load((tmp_path / ".microcode" / "permissions.local.yaml").read_text(encoding="utf-8"))
-    assert data == {"rules": ["write_file(notes.txt)", "run_command(pytest -q)"]}
+    assert data == {"rules": ["write_file(notes.txt)", "Bash(pytest -q)"]}
 
 
 def test_store_remove_and_clear(tmp_path: Path) -> None:
@@ -168,7 +168,7 @@ def test_remembered_command_skips_prompt(tmp_path: Path) -> None:
     store.allow("command", command)
     asked: list[str] = []
     result = tools.execute(
-        "run_command",
+        "Bash",
         {"command": command},
         ToolContext(
             cwd=str(tmp_path),
@@ -186,14 +186,14 @@ def test_always_remembers_command(tmp_path: Path) -> None:
     store = PermissionStore.load(tmp_path)
     command = 'python -c "print(1)"'
     result = tools.execute(
-        "run_command",
+        "Bash",
         {"command": command},
         ToolContext(cwd=str(tmp_path), on_approve=lambda _summary: "a", permissions=store),
     )
     assert result.ok
     assert store.commands == [command]
     data = yaml.safe_load(store.local_path.read_text(encoding="utf-8"))
-    assert data["rules"] == [f"run_command({command})"]
+    assert data["rules"] == [f"Bash({command})"]
 
 
 def test_user_turn_uses_remembered_write(tmp_path: Path) -> None:

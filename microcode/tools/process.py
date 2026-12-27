@@ -80,22 +80,35 @@ def emit_tool_output(context: object, text: str) -> None:
 
 
 def run_streaming(
-    argv: list[str],
+    argv: list[str] | None = None,
     *,
+    command: str | None = None,
     cwd: str,
     timeout: float,
     cancel: object | None = None,
     on_output: OutputCallback | None = None,
 ) -> ProcessOutcome:
-    """Run argv without a shell, streaming stdout/stderr until exit, timeout, or cancel."""
+    """Run argv without a shell, or a shell command string, until exit, timeout, or cancel."""
 
-    proc = subprocess.Popen(
-        argv,
-        cwd=cwd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        bufsize=0,
-    )
+    if command is not None:
+        proc = subprocess.Popen(
+            command,
+            shell=True,
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=0,
+        )
+    elif argv is not None:
+        proc = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=0,
+        )
+    else:
+        raise ValueError("argv or command is required")
     capture = _Capture()
     readers = [
         threading.Thread(target=_read_pipe, args=(proc.stdout, "stdout", capture), daemon=True),

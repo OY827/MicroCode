@@ -201,7 +201,7 @@ git_tool = make_tool(
     description=(
         "Inspect, stage, or commit the workspace git repo. status and log are read-only; "
         "diff shows staged and unstaged patches; add stages listed paths (no flags); "
-        "commit requires staged files and user approval. Use run_command for other git "
+        "commit requires staged files and user approval. Use Bash for other git "
         "verbs such as push."
     ),
     input_schema={

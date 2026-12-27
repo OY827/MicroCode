@@ -79,7 +79,7 @@ def _command_turn(tmp_path: Path, command: str, *, timeout: int | None = None, c
         [
             AgentStep(
                 type="tool_calls",
-                calls=[{"id": "1", "toolName": "run_command", "input": payload}],
+                calls=[{"id": "1", "toolName": "Bash", "input": payload}],
             ),
             AgentStep(type="assistant", content="done"),
         ]
@@ -115,7 +115,7 @@ def test_foreground_command_streams_before_exit(tmp_path: Path) -> None:
     def run() -> None:
         try:
             box["result"] = tools.execute(
-                "run_command",
+                "Bash",
                 {"command": "python stream_demo.py", "timeout": 10},
                 context,
             )
@@ -180,7 +180,7 @@ def test_foreground_command_timeout_kills_process(tmp_path: Path) -> None:
     _write_script(tmp_path, "sleeper.py", SLEEPER_SCRIPT)
     tools = create_default_tool_registry()
     result = tools.execute(
-        "run_command",
+        "Bash",
         {"command": "python sleeper.py", "timeout": 1},
         ToolContext(cwd=str(tmp_path), permission_mode="yes"),
     )
@@ -196,7 +196,7 @@ def test_await_job_streams_output_and_cancel_kills_process(tmp_path: Path) -> No
     tools = create_default_tool_registry()
     store = JobStore()
     started = tools.execute(
-        "run_command",
+        "Bash",
         {"command": "python stream_demo.py", "background": True},
         ToolContext(cwd=str(tmp_path), jobs=store, permission_mode="yes"),
     )
@@ -245,7 +245,7 @@ def test_background_job_survives_until_later_await(tmp_path: Path) -> None:
                 calls=[
                     {
                         "id": "1",
-                        "toolName": "run_command",
+                        "toolName": "Bash",
                         "input": {
                             "command": 'python -c "import time, pathlib; time.sleep(2); pathlib.Path(\'done.txt\').write_text(\'ok\', encoding=\'utf-8\')"',
                             "background": True,
@@ -308,7 +308,7 @@ def test_await_job_timeout_still_running(tmp_path: Path) -> None:
     store = JobStore()
     context = ToolContext(cwd=str(tmp_path), jobs=store, permission_mode="yes")
     tools.execute(
-        "run_command",
+        "Bash",
         {"command": 'python -c "import time; time.sleep(30)"', "background": True},
         context,
     )

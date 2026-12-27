@@ -338,6 +338,35 @@ def test_tool_cwd_write_stays_inside_worktree(tmp_path: Path) -> None:
     assert os.getcwd() == started
 
 
+def test_bash_cwd_stays_inside_worktree(tmp_path: Path) -> None:
+    _init_repo(tmp_path)
+    manager = WorktreeManager(tmp_path)
+    worktree = manager.create("agent-bashcwd1")
+    Path(worktree.path, "marker.txt").write_text("worktree-ok", encoding="utf-8")
+    context = ToolContext(
+        cwd=worktree.path,
+        control_cwd=str(tmp_path),
+        permission_mode="yes",
+    )
+    tools = create_default_tool_registry()
+    inside = invoke_tool(
+        tools,
+        "Bash",
+        {"command": 'python -c "print(open(\'marker.txt\', encoding=\'utf-8\').read())"'},
+        context,
+    )
+    escaped = invoke_tool(
+        tools,
+        "Bash",
+        {"command": "echo escaped", "cwd": str(tmp_path)},
+        context,
+    )
+    assert inside.ok, inside.output
+    assert "worktree-ok" in inside.output
+    assert not escaped.ok
+    reset_managers()
+
+
 def test_graph_tool_cwd_keeps_control_plane_on_parent(tmp_path: Path) -> None:
     _init_repo(tmp_path)
     reset_loaders()

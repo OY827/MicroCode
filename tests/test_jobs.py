@@ -37,7 +37,7 @@ def test_background_returns_before_command_finishes(tmp_path: Path) -> None:
     context = ToolContext(cwd=str(tmp_path), jobs=store)
     started = time.perf_counter()
     result = tools.execute(
-        "run_command",
+        "Bash",
         {"command": SLEEP_WRITE, "background": True},
         context,
     )
@@ -53,6 +53,17 @@ def test_background_returns_before_command_finishes(tmp_path: Path) -> None:
         collected = tools.execute("await_job", {"job_id": job_id, "timeout": 10}, context)
         assert collected.ok
         assert (tmp_path / "done.txt").read_text(encoding="utf-8") == "ok"
+        chained = tools.execute(
+            "Bash",
+            {"command": "echo chain-one && echo chain-two", "background": True},
+            context,
+        )
+        assert chained.ok
+        chain_id = _job_id(chained.output)
+        chain_out = tools.execute("await_job", {"job_id": chain_id, "timeout": 10}, context)
+        assert chain_out.ok
+        assert "chain-one" in chain_out.output
+        assert "chain-two" in chain_out.output
         assert "exit_code: 0" in collected.output
         again = tools.execute("await_job", {"job_id": "job_1"}, context)
         assert again.ok
@@ -66,7 +77,7 @@ def test_await_job_timeout_leaves_process_running(tmp_path: Path) -> None:
     store = JobStore()
     context = ToolContext(cwd=str(tmp_path), jobs=store)
     tools.execute(
-        "run_command",
+        "Bash",
         {
             "command": 'python -c "import time; time.sleep(30)"',
             "background": True,
@@ -96,7 +107,7 @@ def test_unknown_and_rejected_background(tmp_path: Path) -> None:
     assert "Unknown job" in missing.output
 
     rejected = tools.execute(
-        "run_command",
+        "Bash",
         {"command": "python -c pass", "background": True},
         ToolContext(cwd=str(tmp_path), jobs=store, on_approve=lambda _summary: False),
     )

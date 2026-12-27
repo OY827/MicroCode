@@ -292,7 +292,7 @@ def test_tui_shows_command_output_before_final_summary(tmp_path) -> None:
                     calls=[
                         {
                             "id": "1",
-                            "toolName": "run_command",
+                            "toolName": "Bash",
                             "input": {"command": "python stream_demo.py", "timeout": 10},
                         }
                     ],

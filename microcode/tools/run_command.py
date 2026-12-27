@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from microcode.workspace.guard import argv_for, refuse_command
+from microcode.workspace.guard import refuse_command
 from microcode.session.jobs import format_command_output, jobs_from
 from microcode.tools.process import emit_tool_output, run_streaming
 from microcode.tools.registry import ToolResult, make_tool
@@ -42,17 +42,16 @@ def _run(input_data: dict, context) -> ToolResult:
     if input_data.get("cwd"):
         workdir = str(resolve_tool_path(context, input_data["cwd"]))
 
-    argv = argv_for(input_data["command"])
     kind = "background command" if input_data["background"] else "command"
     summary = (
         f"Run {kind} in {workdir} (timeout {input_data['timeout']}s):\n"
         f"{input_data['command']}"
     )
-    if not context.approve(summary, kind="command", key=input_data["command"], tool="run_command"):
+    if not context.approve(summary, kind="command", key=input_data["command"], tool="Bash"):
         return ToolResult(ok=False, output=context.reject_text(f"command: {input_data['command']}"))
 
     if input_data["background"]:
-        job = jobs_from(context).start(input_data["command"], workdir, argv=argv)
+        job = jobs_from(context).start(input_data["command"], workdir)
         return ToolResult(
             ok=True,
             output=(
@@ -64,7 +63,7 @@ def _run(input_data: dict, context) -> ToolResult:
 
     try:
         completed = run_streaming(
-            argv,
+            command=input_data["command"],
             cwd=workdir,
             timeout=input_data["timeout"],
             cancel=getattr(context, "cancel", None),
@@ -89,10 +88,10 @@ def _run(input_data: dict, context) -> ToolResult:
     return ToolResult(ok=completed.returncode == 0, output=output)
 
 
-run_command_tool = make_tool(
-    name="run_command",
+bash_tool = make_tool(
+    name="Bash",
     description=(
-        "Run one program in the workspace (no system shell, no pipes or &&). "
+        "Run a shell command in the workspace. Pipes, &&, and redirection are allowed. "
         "Use this to run tests or scripts after editing files. Default timeout is 30 seconds. "
         "Set background=true to start the command and return a job id immediately; "
         "collect output later with await_job. Destructive git/disk commands are refused."

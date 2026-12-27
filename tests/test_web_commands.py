@@ -275,6 +275,30 @@ def test_shortcut_ls_runs_without_model(tmp_path, monkeypatch: pytest.MonkeyPatc
     assert events[-1]["data"]["reload"] is False
 
 
+def test_shortcut_cmd_runs_bash_chain(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from microcode.session.store import SessionStore
+
+    _block_network(monkeypatch)
+    _forbid_model(monkeypatch)
+    client = _live_client(create_app(str(tmp_path), mock=True))
+    session_id = _open_session(client)
+    store = SessionStore(tmp_path)
+    session = store.load(session_id)
+    session.permission_mode = "yes"
+    store.save(session)
+
+    events = _run_text(client, session_id, "/cmd echo hi && echo bye")
+
+    names = [item["event"] for item in events]
+    start = events[names.index("tool_start")]["data"]
+    result = events[names.index("tool_result")]["data"]
+    assert start["name"] == "Bash"
+    assert result["is_error"] is False
+    assert "hi" in result["output"]
+    assert "bye" in result["output"]
+    assert "run_command" not in result["output"]
+
+
 def test_compact_keep_events_when_history_changes(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
     _forbid_model(monkeypatch)

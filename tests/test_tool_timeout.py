@@ -180,14 +180,14 @@ def test_subagent_timeout_returns_failure(tmp_path: Path, monkeypatch) -> None:
 
 def test_fallback_timeout_is_max_internal_plus_grace() -> None:
     assert TIMEOUT_GRACE_SECONDS == 5
-    assert INTERNAL_TIMEOUT_LIMITS["run_command"] == 120
+    assert INTERNAL_TIMEOUT_LIMITS["Bash"] == 120
     assert INTERNAL_TIMEOUT_LIMITS["test_runner"] == 180
     assert INTERNAL_TIMEOUT_LIMITS["await_job"] == 120
     assert INTERNAL_TIMEOUT_LIMITS["git"] == 30
     assert INTERNAL_TIMEOUT_LIMITS["web_fetch"] == 20
     assert INTERNAL_TIMEOUT_LIMITS["web_search"] == 15
     assert MCP_INTERNAL_TIMEOUT_SECONDS == 60
-    assert execution_timeout_seconds("run_command") == 125
+    assert execution_timeout_seconds("Bash") == 125
     assert execution_timeout_seconds("test_runner") == 185
     assert execution_timeout_seconds("await_job") == 125
     assert execution_timeout_seconds("git") == 35

@@ -105,7 +105,7 @@ class MockModelAdapter:
                 calls=[
                     {
                         "id": "mock-1",
-                        "toolName": "run_command",
+                        "toolName": "Bash",
                         "input": {"command": user_text[len("/cmd ") :].strip()},
                     }
                 ],

@@ -22,11 +22,11 @@ Hook 系统让用户在生命周期事件上挂规则。规则匹配后执行命
 | 工具执行 | loop 走 `ToolRegistry.execute()`；图路径直接调 `tools.node()` | 拦截点必须收成一处，否则双引擎行为会分叉 |
 | 权限 | `.microcode/permissions.yaml` 静态规则 + 审批 | Hook 只能追加拒绝，不能绕过 deny、read 模式或用户点 No |
 | plan-only | 图路径拦截非只读工具 | `pre_tool_use` 发生在 plan-only 放行之后、真正执行之前 |
-| 命令防护 | `run_command` 走 `refuse_command` | 模型命令继续走现有防护；Hook 自己的 `command` 动作是用户配置，另定边界 |
+| 命令防护 | `Bash` 走 `refuse_command` | 模型命令继续走现有防护；Hook 自己的 `command` 动作是用户配置，另定边界 |
 | 子 Agent | 已有 `task` / `explore` / Skill `fork` | `agent` 动作不必做成空 stub |
 | 配置目录 | 项目用 `.microcode/`，用户级用 `MICROCODE_HOME` 或 `~/.microcode/` | 不引入 `.mewcode/` |
 | 运行时 | loop 同步；图路径在线程里跑工具；网页服务是长驻进程 | 引擎用同步 API + 锁；`once` 不能只按进程算 |
-| 工具名 | `write_file`、`run_command`，参数是 `path`、`command` | 示例和条件按本仓库工具名写，不照搬 `WriteFile` / `Bash` |
+| 工具名 | `write_file`、`Bash`，参数是 `path`、`command` | 示例和条件按本仓库工具名写。写文件仍用 `write_file`，不要写成 `WriteFile` |
 
 规格 09 已确认本项目不使用 `.mewcode/`。Hook 配置跟 Skill、权限、MCP 走同一套目录约定。
 
@@ -162,7 +162,7 @@ hooks:
 这样安排有三个原因：
 
 1. plan-only 和只读模式已经决定「这轮不能改」，不必再跑拦截 Hook，也不该弹出审批。
-2. Hook 按参数内容做细粒度拒绝，例如 `run_command` 的 `rm -rf`。拦在审批前，用户不用先点一次 Yes。
+2. Hook 按参数内容做细粒度拒绝，例如 `Bash` 的 `rm -rf`。拦在审批前，用户不用先点一次 Yes。
 3. 权限 deny、用户点 No、`--yes` 自动允许，都保持原样。Hook 不能把这些结果改成允许。
 
 `pre_tool_use` 必须同步。匹配到的规则按合并后的列表顺序执行。某条 `reject: true` 时，先跑完该条动作，把动作输出当作拒绝原因，立即返回，后面的 Hook 不再跑。拒绝原因作为失败的工具结果回到模型，模型可以改策略。
@@ -185,19 +185,21 @@ loop 和图路径现在不是同一个调用口。实现时要加一个共用的
 
 | 字段 | 取值 |
 | --- | --- |
-| `tool` | 工具名，例如 `write_file`、`run_command` |
+| `tool` | 工具名，例如 `write_file`、`Bash` |
 | `event` | 事件名 |
 | `args.xxx` | 工具参数。`args.path`、`args.command` 是最常用的 |
 | `command` | 斜杠命令名，不含 `/` |
 
 glob 按文档支持 `*`、`?`、`**`。本仓库跑在 Windows 上，路径比较前把 `\` 归一成 `/`。`*.py` 匹配文件名；`vendor/**` 匹配目录下任意深度。
 
-文档示例里的 `WriteFile`、`Bash` 在本项目中应写成：
+文档示例里的 `WriteFile` 在本项目中应写成 `write_file`。命令工具名是 `Bash`：
 
 ```yaml
 if: tool == "write_file" && args.path ~= "vendor/**"
-if: tool == "run_command" && args.command =~ /rm\s+-rf\s+\//
+if: tool == "Bash" && args.command =~ /rm\s+-rf\s+\//
 ```
+
+已经保存的 Hook 条件如果仍写 `tool == "run_command"`，不会自动改成 `Bash`，需要人手改。
 
 权限规则继续用自己的 `tool(pattern)` 语法。Hook 条件不复用那套括号写法，避免两套匹配搅在一起。权限管「这个工具/路径能不能做」，Hook 管「这次参数内容要不要额外动作或拒绝」。
 
@@ -223,7 +225,7 @@ if: tool == "run_command" && args.command =~ /rm\s+-rf\s+\//
 
 ### 11.1 command
 
-在工作区根目录执行 shell 命令，合并 stdout/stderr，用退出码判断成败。超时后结束进程并等待退出。默认 30 秒，上限 120 秒，与 `run_command` 对齐。
+在工作区根目录执行 shell 命令，合并 stdout/stderr，用退出码判断成败。超时后结束进程并等待退出。默认 30 秒，上限 120 秒，与 `Bash` 对齐。
 
 Hook 命令来自用户配置，不走模型那条审批弹窗。它仍受工作区边界约束：工作目录固定为项目根，不提供任意 `cwd`。Windows 上走本机默认 shell，与现有进程执行方式一致。
 
@@ -360,7 +362,7 @@ hooks:
 ```yaml
   - id: block-dangerous-rm
     event: pre_tool_use
-    if: tool == "run_command" && args.command =~ /rm\s+-rf\s+\//
+    if: tool == "Bash" && args.command =~ /rm\s+-rf\s+\//
     reject: true
     action:
       type: prompt

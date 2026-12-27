@@ -15,7 +15,7 @@ from microcode.tools.load_skill import load_skill_tool
 from microcode.tools.patch_file import patch_file_tool
 from microcode.tools.read_file import read_file_tool
 from microcode.tools.registry import ToolRegistry
-from microcode.tools.run_command import run_command_tool
+from microcode.tools.run_command import bash_tool
 from microcode.tools.task_tools import make_task_tools
 from microcode.tools.test_runner import test_runner_tool
 from microcode.tools.todo_write import todo_write_tool
@@ -41,7 +41,7 @@ def builtin_tools() -> list:
         batch_move_tool,
         batch_delete_tool,
         git_tool,
-        run_command_tool,
+        bash_tool,
         test_runner_tool,
         await_job_tool,
         todo_write_tool,

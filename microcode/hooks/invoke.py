@@ -23,6 +23,8 @@ def invoke_tool(
     *,
     plan_only: bool = False,
 ) -> ToolResult:
+    if tool_name == "run_command":
+        tool_name = "Bash"
     catalog = tools.mcp_catalog
     if catalog is not None and catalog.is_hidden(tool_name):
         if catalog.is_mcp_tool(tool_name):
@@ -37,7 +39,7 @@ def invoke_tool(
 
     turn = current_turn()
     if turn.get("nested") and str(turn.get("agent_type") or "") == "explore":
-        if tool_name in {"run_command", "git"} and not explore_command_allowed(tool_name, args):
+        if tool_name in {"Bash", "git"} and not explore_command_allowed(tool_name, args):
             return ToolResult(ok=False, output=f"Explore cannot run this {tool_name} call.")
     blocked = _blocked_before_hooks(tool_name, args, context, plan_only=plan_only)
     if blocked is not None:
@@ -127,6 +129,6 @@ def _permission_target(tool_name: str, args: dict) -> tuple[str, str]:
     if tool_name in WRITE_TOOLS:
         path = str(args.get("path") or args.get("destination") or "")
         return "write", path
-    if tool_name == "run_command":
+    if tool_name == "Bash":
         return "command", str(args.get("command") or "")
     return "command", ""

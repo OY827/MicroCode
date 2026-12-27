@@ -135,7 +135,7 @@ def test_cli_sync_entry_emits_command_output_before_summary(tmp_path: Path) -> N
                 calls=[
                     {
                         "id": "1",
-                        "toolName": "run_command",
+                        "toolName": "Bash",
                         "input": {"command": "python stream_demo.py", "timeout": 10},
                     }
                 ],
@@ -517,3 +517,60 @@ def test_repl_plan_command_views_and_toggles(tmp_path: Path, capsys) -> None:
     assert "plan-only: off" in err
     assert "plan-only: on" in err
     assert store.load(session.id).plan_only is False
+
+
+def test_legacy_run_command_call_replays_as_bash(tmp_path: Path) -> None:
+    from microcode.hooks.invoke import invoke_tool
+    from microcode.tools import create_default_tool_registry
+    from microcode.tools.registry import ToolContext
+
+    tools = create_default_tool_registry()
+    assert tools.find("run_command") is None
+    result = invoke_tool(
+        tools,
+        "run_command",
+        {"command": "echo hi && echo bye"},
+        ToolContext(cwd=str(tmp_path), permission_mode="yes"),
+    )
+    assert result.ok
+    assert "hi" in result.output
+    assert "bye" in result.output
+
+
+def test_graph_and_loop_run_the_same_bash_chain(tmp_path: Path, monkeypatch) -> None:
+    from microcode.agent.loop import run_agent_turn
+    from microcode.tools import create_default_tool_registry
+
+    outputs: dict[str, str] = {}
+    for engine in ("graph", "loop"):
+        monkeypatch.setenv("MICROCODE_AGENT_ENGINE", engine)
+        model = ScriptedModel(
+            [
+                AgentStep(
+                    type="tool_calls",
+                    calls=[
+                        {
+                            "id": "1",
+                            "toolName": "Bash",
+                            "input": {"command": "echo hi && echo bye"},
+                        }
+                    ],
+                ),
+                AgentStep(type="assistant", content="done"),
+            ]
+        )
+        messages = run_agent_turn(
+            model=model,
+            tools=create_default_tool_registry(),
+            messages=[{"role": "user", "content": "run"}],
+            cwd=str(tmp_path),
+            permission_mode="yes",
+            engine=engine,
+        )
+        tool = next(item for item in messages if item.get("role") == "tool_result")
+        outputs[engine] = str(tool.get("content") or "")
+        assert "hi" in outputs[engine]
+        assert "bye" in outputs[engine]
+        assert "exit_code: 0" in outputs[engine]
+    assert ("hi" in outputs["graph"]) == ("hi" in outputs["loop"])
+    assert ("bye" in outputs["graph"]) == ("bye" in outputs["loop"])
