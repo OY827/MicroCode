@@ -1,12 +1,65 @@
 from __future__ import annotations
 
+import threading
+
 from microcode.types import AgentStep, ChatMessage
+
+
+def _team_spawn_done(messages: list[ChatMessage], user_text: str) -> bool:
+    teammate = _discover_team_parts(user_text)[1]
+    for message in messages:
+        if message.get("role") != "tool_result" or message.get("toolName") != "Agent":
+            continue
+        content = str(message.get("content") or "")
+        if f'"name": "{teammate}"' in content or f'"name":"{teammate}"' in content:
+            return True
+    return False
+
+
+def _discover_team_parts(user_text: str) -> tuple[str, str, str]:
+    payload = user_text[len("discover-team ") :].strip()
+    team_name, _, rest = payload.partition(" ")
+    teammate, _, prompt = rest.partition(" ")
+    return team_name.strip() or "crew", teammate.strip() or "alice", prompt.strip() or "work in your worktree"
+
+
+def _discover_team_step(user_text: str, last_call: str | None) -> AgentStep | None:
+    team_name, teammate, prompt = _discover_team_parts(user_text)
+    if last_call == "TeamCreate":
+        return AgentStep(
+            type="tool_calls",
+            calls=[{"id": "mock-team-2", "toolName": "ToolSearch", "input": {"query": "select:Agent"}}],
+        )
+    if last_call == "ToolSearch":
+        return AgentStep(
+            type="tool_calls",
+            calls=[
+                {
+                    "id": "mock-team-3",
+                    "toolName": "Agent",
+                    "input": {
+                        "description": prompt,
+                        "prompt": prompt,
+                        "subagent_type": "general",
+                        "name": teammate,
+                        "team_name": team_name,
+                    },
+                }
+            ],
+        )
+    if last_call == "Agent":
+        return AgentStep(type="assistant", content=f"Team teammate {teammate} started")
+    return None
 
 
 def _last_user_text(messages: list[ChatMessage]) -> str:
     for message in reversed(messages):
-        if message.get("role") == "user":
-            return _task_text(str(message.get("content", "")).strip())
+        if message.get("role") != "user":
+            continue
+        text = _task_text(str(message.get("content", "")).strip())
+        if text.startswith("[COORDINATOR MODE]") or text.startswith("<team-notification>"):
+            continue
+        return text
     return ""
 
 
@@ -44,8 +97,16 @@ class MockModelAdapter:
     def next_without_tools(self, messages: list[ChatMessage], on_text_delta=None, on_thinking_delta=None) -> AgentStep:
         return self.next(messages, on_text_delta=on_text_delta, on_thinking_delta=on_thinking_delta)
 
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
     def next(self, messages: list[ChatMessage], on_text_delta=None, on_thinking_delta=None) -> AgentStep:
-        tool_result = _last_tool_result(messages)
+        with self._lock:
+            return self._next(messages, on_text_delta=on_text_delta, on_thinking_delta=on_thinking_delta)
+
+    def _next(self, messages: list[ChatMessage], on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+        last_role = str((messages[-1] if messages else {}).get("role") or "")
+        tool_result = None if last_role == "user" else _last_tool_result(messages)
         if tool_result is not None:
             last_call = _last_tool_name(messages)
             content = str(tool_result.get("content", ""))
@@ -60,6 +121,10 @@ class MockModelAdapter:
                     content=f"File contents:\n\n{content}",
                 )
             user_text = _last_user_text(messages)
+            if user_text.startswith("discover-team "):
+                team_step = _discover_team_step(user_text, last_call)
+                if team_step is not None:
+                    return team_step
             worktree_discover = user_text.startswith("discover-agent-worktree ")
             if last_call == "ToolSearch" and (
                 user_text.startswith("discover-agent ") or worktree_discover
@@ -87,6 +152,8 @@ class MockModelAdapter:
                         }
                     ],
                 )
+            if user_text.startswith("send-team ") and last_call == "SendMessage":
+                return AgentStep(type="assistant", content=f"Team message sent:\n\n{content}")
             if last_call in {"explore", "task", "Agent"}:
                 return AgentStep(
                     type="assistant",
@@ -98,6 +165,10 @@ class MockModelAdapter:
             )
 
         user_text = _last_user_text(messages)
+
+        if user_text.startswith("discover-team ") and _team_spawn_done(messages, user_text):
+            teammate = _discover_team_parts(user_text)[1]
+            return AgentStep(type="assistant", content=f"Team teammate {teammate} started")
 
         if user_text.startswith("/cmd "):
             return AgentStep(
@@ -225,6 +296,37 @@ class MockModelAdapter:
                         "id": "mock-1",
                         "toolName": "ToolSearch",
                         "input": {"query": "select:Agent"},
+                    }
+                ],
+            )
+
+        if user_text.startswith("discover-team "):
+            team_name = _discover_team_parts(user_text)[0]
+            return AgentStep(
+                type="tool_calls",
+                calls=[
+                    {
+                        "id": "mock-1",
+                        "toolName": "TeamCreate",
+                        "input": {"team_name": team_name},
+                    }
+                ],
+            )
+
+        if user_text.startswith("send-team "):
+            payload = user_text[len("send-team ") :].strip()
+            target, _, message = payload.partition(" ")
+            return AgentStep(
+                type="tool_calls",
+                calls=[
+                    {
+                        "id": "mock-1",
+                        "toolName": "SendMessage",
+                        "input": {
+                            "to": target.strip() or "lead",
+                            "message": message.strip() or "hello",
+                            "summary": "team ping",
+                        },
                     }
                 ],
             )

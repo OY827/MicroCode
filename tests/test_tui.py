@@ -516,3 +516,40 @@ def test_apply_local_command_help_and_unknown_passthrough() -> None:
         cwd=".",
     )
     assert skipped.handled is False
+
+
+def test_tui_team_create_spawn_and_send_message(tmp_path) -> None:
+    import subprocess
+
+    from microcode.teams.manager import get_team_manager, reset_team_managers
+    from microcode.tools import create_default_tool_registry
+    from microcode.worktree.manager import reset_managers
+
+    reset_team_managers()
+    reset_managers()
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "microcode@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "MicroCode"], cwd=tmp_path, check=True)
+    (tmp_path / "server.py").write_text("print('main')\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text(".microcode/\n", encoding="utf-8")
+    subprocess.run(["git", "add", "server.py", ".gitignore"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+    tools = create_default_tool_registry(str(tmp_path))
+    ctx = TuiContext(
+        model=MockModelAdapter(),
+        tools=tools,
+        messages=[{"role": "system", "content": "sys"}],
+        cwd=str(tmp_path),
+    )
+    state = ScreenState()
+    _run_turn(ctx, state, "discover-team crew alice", lambda: None)
+    joined = "\n".join(str(item.get("content") or "") for item in ctx.messages)
+    assert "TeamCreate" in joined or "crew" in joined
+    assert "alice" in joined
+    get_team_manager(tmp_path).wait_until_idle("alice")
+    _run_turn(ctx, state, "send-team alice hello", lambda: None)
+    sent = "\n".join(str(item.get("content") or "") for item in ctx.messages)
+    assert "SendMessage" in sent or "delivered" in sent or "Team message sent" in sent
+    assert (tmp_path / "server.py").read_text(encoding="utf-8") == "print('main')\n"
+    reset_team_managers()
+    reset_managers()

@@ -15,6 +15,9 @@ def _validate(input_data: dict) -> dict:
     isolation = input_data.get("isolation")
     if isolation not in (None, "", "worktree"):
         raise ValueError("isolation must be empty or worktree")
+    plan_mode_required = input_data.get("plan_mode_required", False)
+    if isinstance(plan_mode_required, str):
+        plan_mode_required = plan_mode_required.strip().lower() in {"1", "true", "yes", "on"}
     return {
         "prompt": prompt.strip(),
         "description": description.strip(),
@@ -24,6 +27,7 @@ def _validate(input_data: dict) -> dict:
         "name": str(input_data.get("name") or "").strip(),
         "isolation": str(isolation or "").strip(),
         "team_name": str(input_data.get("team_name") or "").strip(),
+        "plan_mode_required": bool(plan_mode_required),
     }
 
 
@@ -60,6 +64,8 @@ def make_agent_tool(cwd: str | None = None):
             "run_in_background": {"type": "boolean"},
             "name": {"type": "string"},
             "isolation": {"type": "string"},
+            "team_name": {"type": "string"},
+            "plan_mode_required": {"type": "boolean"},
         },
         "required": ["prompt", "description"],
     }
@@ -70,6 +76,7 @@ def make_agent_tool(cwd: str | None = None):
         description=(
             "Spawn a sub-agent. Provide prompt and description. "
             "Set subagent_type to a loaded definition, or leave it empty to Fork. "
+            "After TeamCreate, a non-empty name spawns an in-process teammate. "
             "Discover this tool with ToolSearch before calling it."
         ),
         input_schema=schema,

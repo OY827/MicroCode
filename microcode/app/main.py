@@ -429,6 +429,14 @@ def _run_session(
         from microcode.agents.tasks import get_task_manager, inject_pending_notifications
 
         get_task_manager(cwd).wait_for_background()
+        from microcode.teams.manager import get_team_manager
+        from microcode.teams.models import TeamError
+
+        try:
+            get_team_manager(cwd).wait_for_teammates()
+        except TeamError as error:
+            print(str(error), file=sys.stderr)
+            return 1
         messages[:] = inject_pending_notifications(cwd, list(messages))
         if session is not None and store is not None:
             session.messages = list(messages)

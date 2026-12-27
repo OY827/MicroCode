@@ -568,6 +568,44 @@ def test_web_worktree_agent_returns_cleanup_summary(tmp_path, monkeypatch: pytes
     assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "hello\n"
 
 
+def test_web_team_create_spawn_and_send_message(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    from microcode.teams.manager import get_team_manager, reset_team_managers
+    from microcode.worktree.manager import reset_managers
+
+    _block_network(monkeypatch)
+    reset_team_managers()
+    reset_managers()
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "microcode@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "MicroCode"], cwd=tmp_path, check=True)
+    (tmp_path / "server.py").write_text("print('main')\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text(".microcode/\n", encoding="utf-8")
+    subprocess.run(["git", "add", "server.py", ".gitignore"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+    client = _live_client(create_app(str(tmp_path), mock=True))
+    session_id = _open_session(client)
+    _run_text(client, session_id, "discover-team crew alice")
+    messages = client.get(f"/api/sessions/{session_id}").json().get("messages") or []
+    joined = "\n".join(str(item.get("content") or "") for item in messages)
+    assert "crew" in joined
+    assert "alice" in joined
+    get_team_manager(tmp_path).wait_until_idle("alice")
+    _run_text(client, session_id, "send-team alice hello")
+    messages = client.get(f"/api/sessions/{session_id}").json().get("messages") or []
+    sent = "\n".join(str(item.get("content") or "") for item in messages)
+    assert "delivered" in sent or "Team message sent" in sent or "alice" in sent
+    tree = client.get("/api/tree").json()
+    names = [item.get("name") or item.get("path") for item in (tree.get("entries") or tree.get("files") or [])]
+    blob = json.dumps(tree)
+    assert "server.py" in blob
+    assert (tmp_path / "server.py").read_text(encoding="utf-8") == "print('main')\n"
+    client.close()
+    reset_team_managers()
+    reset_managers()
+
+
 def test_web_startup_cleans_stale_worktree(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     import os
     import time

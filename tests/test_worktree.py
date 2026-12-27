@@ -1120,6 +1120,23 @@ def test_graph_and_loop_isolate_worktree_writes(tmp_path: Path, monkeypatch) -> 
         reset_task_managers()
 
 
+def test_stale_cleanup_keeps_team_worktree(tmp_path: Path) -> None:
+    import time as time_mod
+
+    from microcode.worktree.cleanup import cleanup_stale_worktrees
+
+    _init_repo(tmp_path)
+    manager = WorktreeManager(tmp_path)
+    team_tree = manager.create("team-crew/alice")
+    stale = manager.create("agent-aaaaaaaa")
+    reset_managers()
+    _age_worktree(Path(team_tree.path))
+    _age_worktree(Path(stale.path))
+    cleanup_stale_worktrees(tmp_path, now=time_mod.time())
+    assert Path(team_tree.path).is_dir()
+    assert not Path(stale.path).exists()
+
+
 def test_cli_startup_cleans_stale_worktree(tmp_path: Path) -> None:
     _init_repo(tmp_path)
     manager = WorktreeManager(tmp_path)

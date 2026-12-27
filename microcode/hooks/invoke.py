@@ -38,9 +38,15 @@ def invoke_tool(
     from microcode.agents.filter import explore_command_allowed
 
     turn = current_turn()
+    nested_block = _blocked_nested_team_tool(tool_name, turn, context)
+    if nested_block is not None:
+        return nested_block
     if turn.get("nested") and str(turn.get("agent_type") or "") == "explore":
         if tool_name in {"Bash", "git"} and not explore_command_allowed(tool_name, args):
             return ToolResult(ok=False, output=f"Explore cannot run this {tool_name} call.")
+    plan_block = _blocked_by_teammate_plan(tool_name, args, context)
+    if plan_block is not None:
+        return plan_block
     blocked = _blocked_before_hooks(tool_name, args, context, plan_only=plan_only)
     if blocked is not None:
         return blocked
@@ -81,6 +87,57 @@ def invoke_tool(
     return result
 
 
+def _blocked_nested_team_tool(tool_name: str, turn: dict, context: ToolContext) -> ToolResult | None:
+    if not turn.get("nested") or turn.get("teammate_id"):
+        return None
+    from microcode.agents.models import TASK_TOOLS, TEAM_LEAD_TOOLS
+
+    if tool_name in TEAM_LEAD_TOOLS:
+        return ToolResult(ok=False, output=f"Nested agents cannot call {tool_name}.")
+    if tool_name in TASK_TOOLS:
+        control = context.control_root() if hasattr(context, "control_root") else context.cwd
+        from microcode.teams.manager import get_team_manager
+
+        if get_team_manager(control).has_active_team():
+            return ToolResult(ok=False, output=f"Nested agents cannot call {tool_name} while a team is active.")
+    return None
+
+
+def _blocked_by_teammate_plan(tool_name: str, args: dict, context: ToolContext) -> ToolResult | None:
+    from microcode.agents.models import READ_ONLY_TOOLS, TASK_TOOLS, WRITE_TOOLS
+    from microcode.agents.runtime import current_turn
+    from microcode.teams.manager import get_team_manager
+    from microcode.workspace.guard import is_safe_command
+
+    turn = current_turn()
+    teammate_id = str(turn.get("teammate_id") or "").strip()
+    if not teammate_id:
+        return None
+    control = context.control_root() if hasattr(context, "control_root") else context.cwd
+    member = get_team_manager(control).find_member(teammate_id)
+    required = bool(turn.get("plan_mode_required") or (member.plan_mode_required if member else False))
+    approved = bool(member.plan_approved) if member is not None else bool(turn.get("plan_approved"))
+    if not required or approved:
+        return None
+    if tool_name in READ_ONLY_TOOLS or tool_name in TASK_TOOLS or tool_name in {"SendMessage", "load_skill", "ToolSearch"}:
+        return None
+    if tool_name in WRITE_TOOLS:
+        return ToolResult(
+            ok=False,
+            output="plan_mode_required: wait for Lead plan_approval_response before changing files.",
+        )
+    if tool_name == "Bash" and is_safe_command(str(args.get("command") or "")):
+        return None
+    if tool_name == "git" and str(args.get("action") or "").strip() in {"status", "diff", "log"}:
+        return None
+    if tool_name in {"web_search", "web_fetch", "todo_write"}:
+        return None
+    return ToolResult(
+        ok=False,
+        output="plan_mode_required: wait for Lead plan_approval_response before running non-read-only commands.",
+    )
+
+
 def _blocked_before_hooks(
     tool_name: str,
     args: dict,
@@ -91,9 +148,24 @@ def _blocked_before_hooks(
     from microcode.session.permissions import normalize_permission_mode, tool_subject
     from microcode.agents.models import PLAN_ONLY_AGENT_TYPES, READ_ONLY_TOOLS, normalize_agent_type
 
+    if plan_only and tool_name == "TeamCreate":
+        from microcode.session.plan import blocked_plan_output
+
+        return ToolResult(
+            ok=False,
+            output=blocked_plan_output({"toolName": tool_name, "input": args}),
+        )
     if plan_only and tool_name == "Agent":
         agent_type = normalize_agent_type(str(args.get("subagent_type") or ""))
         background = bool(args.get("run_in_background"))
+        teammate_name = str(args.get("name") or "").strip()
+        if teammate_name and agent_type not in PLAN_ONLY_AGENT_TYPES:
+            from microcode.session.plan import blocked_plan_output
+
+            return ToolResult(
+                ok=False,
+                output=blocked_plan_output({"toolName": tool_name, "input": args}),
+            )
         if background or agent_type not in PLAN_ONLY_AGENT_TYPES:
             from microcode.session.plan import blocked_plan_output
 

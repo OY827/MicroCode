@@ -26,11 +26,9 @@ def run_agent_tool(input_data: dict, context: ToolContext) -> ToolResult:
     raw_type = str(input_data.get("subagent_type") or "").strip()
     agent_type = normalize_agent_type(raw_type)
     isolation = str(input_data.get("isolation") or "").strip()
-    if input_data.get("team_name"):
-        return ToolResult(
-            ok=False,
-            output="team_name is not available. Retry without team_name.",
-        )
+    team_result = _maybe_spawn_teammate(input_data, context)
+    if team_result is not None:
+        return team_result
     turn = current_turn()
     plan_only = bool(turn.get("plan_only") or getattr(context, "plan_only", False))
     parent_messages = list(turn.get("messages") or getattr(context, "parent_messages", None) or [])
@@ -70,6 +68,25 @@ def run_agent_tool(input_data: dict, context: ToolContext) -> ToolResult:
         name=str(input_data.get("name") or definition.agent_type).strip() or definition.agent_type,
         isolate=_should_isolate(isolation, definition.isolation),
     )
+
+
+def _maybe_spawn_teammate(input_data: dict, context: ToolContext) -> ToolResult | None:
+    from microcode.teams.manager import get_team_manager
+    from microcode.teams.spawn import spawn_teammate
+
+    requested_team = str(input_data.get("team_name") or "").strip()
+    name = str(input_data.get("name") or "").strip()
+    manager = get_team_manager(_control_cwd(context))
+    if requested_team and not manager.has_active_team():
+        return ToolResult(
+            ok=False,
+            output="No active team. Create one with TeamCreate first.",
+        )
+    if manager.has_active_team() and name:
+        return spawn_teammate(input_data, context)
+    if manager.has_active_team() and requested_team and not name:
+        return ToolResult(ok=False, output="Teammate spawn requires a non-empty name.")
+    return None
 
 
 def run_isolated_agent(

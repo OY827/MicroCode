@@ -17,6 +17,7 @@ from microcode.tools.read_file import read_file_tool
 from microcode.tools.registry import ToolRegistry
 from microcode.tools.run_command import bash_tool
 from microcode.tools.task_tools import make_task_tools
+from microcode.tools.team_tools import make_team_lifecycle_tools
 from microcode.tools.test_runner import test_runner_tool
 from microcode.tools.todo_write import todo_write_tool
 from microcode.tools.tool_search import make_tool_search
@@ -50,6 +51,7 @@ def builtin_tools() -> list:
         web_search_tool,
         load_skill_tool,
         *make_task_tools(),
+        *make_team_lifecycle_tools(),
         make_agent_tool(),
     ]
 

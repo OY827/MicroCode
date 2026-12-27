@@ -860,6 +860,7 @@ def test_agent_action_cannot_nest_and_respects_plan_only(tmp_path: Path) -> None
     )
     assert any("Unknown tool: Agent" in item or "Agent" in item for item in model.outputs)
     assert not (tmp_path / ".microcode" / "worktrees").exists()
+    assert not (tmp_path / ".microcode" / "teams").exists()
 
     store, session = _session(tmp_path, plan_only=True)
     target = tmp_path / "blocked.txt"

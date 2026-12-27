@@ -189,10 +189,12 @@ def format_task_notification(task: AgentTask) -> str:
 def inject_pending_notifications(cwd: str, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     manager = get_task_manager(cwd)
     pending = manager.pending_notifications()
-    if not pending:
-        return messages
     updated = list(messages)
-    for task in pending:
-        updated.append({"role": "user", "content": format_task_notification(task)})
-        manager.mark_notified(task.id)
-    return updated
+    if pending:
+        for task in pending:
+            updated.append({"role": "user", "content": format_task_notification(task)})
+            manager.mark_notified(task.id)
+    from microcode.teams.coordinator import inject_coordinator_prompt
+    from microcode.teams.messaging import inject_team_notifications
+
+    return inject_coordinator_prompt(cwd, inject_team_notifications(cwd, updated))

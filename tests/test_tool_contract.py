@@ -110,6 +110,8 @@ BUILTIN_TOOL_NAMES = {
     "TaskGet",
     "TaskCreate",
     "TaskUpdate",
+    "TeamCreate",
+    "TeamDelete",
 }
 
 

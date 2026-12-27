@@ -563,6 +563,7 @@ class ToolRegistry:
         self._node: Any = None
         self.mcp_catalog: Any = None
         self.cwd: str = ""
+        self.team_role: str = "lead"
         for tool in tools:
             self.add(tool)
 
@@ -592,12 +593,39 @@ class ToolRegistry:
 
         refresh_agent_tool(self, cwd)
 
+    def _send_message_hidden(self) -> bool:
+        if "SendMessage" not in self._tools:
+            return False
+        if str(getattr(self, "team_role", "lead") or "lead") == "teammate":
+            return False
+        cwd = str(getattr(self, "cwd", "") or "")
+        if not cwd:
+            return True
+        from microcode.teams.manager import get_team_manager
+
+        return not get_team_manager(cwd).has_active_team()
+
+    def _coordinator_hides(self, name: str) -> bool:
+        if str(getattr(self, "team_role", "lead") or "lead") == "teammate":
+            return False
+        cwd = str(getattr(self, "cwd", "") or "")
+        if not cwd:
+            return False
+        from microcode.teams.coordinator import WRITE_TOOLS, coordinator_active
+
+        return coordinator_active(cwd) and name in WRITE_TOOLS
+
     def list(self) -> list[Any]:
         self._refresh_agent_schema()
         catalog = self.mcp_catalog
+        hide_send = self._send_message_hidden()
         visible = []
         for tool in self._tools.values():
             if catalog is not None and catalog.is_hidden(tool.name):
+                continue
+            if hide_send and tool.name == "SendMessage":
+                continue
+            if self._coordinator_hides(tool.name):
                 continue
             visible.append(tool)
         return visible
@@ -608,14 +636,26 @@ class ToolRegistry:
         catalog = self.mcp_catalog
         if catalog is not None and catalog.is_hidden(name):
             return None
+        if name == "SendMessage" and self._send_message_hidden():
+            return None
+        if self._coordinator_hides(name):
+            return None
         return self._tools.get(name)
 
     def node(self) -> Any:
         """LangGraph node that executes this registry and injects ToolRuntime."""
 
-        if self._node is None:
+        hide_send = self._send_message_hidden()
+        hide_writes = self._coordinator_hides("write_file")
+        if (
+            self._node is None
+            or getattr(self, "_cached_hide_send", None) != hide_send
+            or getattr(self, "_cached_hide_writes", None) != hide_writes
+        ):
             from langgraph.prebuilt import ToolNode
 
+            self._cached_hide_send = hide_send
+            self._cached_hide_writes = hide_writes
             self._node = ToolNode(self.list(), handle_tool_errors=_tool_error_message)
         return self._node
 

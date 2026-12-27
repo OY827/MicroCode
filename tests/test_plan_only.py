@@ -562,3 +562,21 @@ def test_plan_only_allows_explore_and_blocks_fork(tmp_path: Path) -> None:
     )
     assert any("plan-only" in item.lower() or "Close plan-only" in item for item in fork_blocked)
     assert not (tmp_path / ".microcode" / "worktrees").exists()
+
+
+def test_plan_only_blocks_team_create(tmp_path: Path) -> None:
+    from microcode.hooks.invoke import invoke_tool
+    from microcode.teams.manager import reset_team_managers
+
+    reset_team_managers()
+    tools = create_default_tool_registry(str(tmp_path))
+    blocked = invoke_tool(
+        tools,
+        "TeamCreate",
+        {"team_name": "crew"},
+        ToolContext(cwd=str(tmp_path), control_cwd=str(tmp_path)),
+        plan_only=True,
+    )
+    assert not blocked.ok
+    assert not (tmp_path / ".microcode" / "teams").exists()
+    reset_team_managers()

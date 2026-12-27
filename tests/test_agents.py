@@ -477,7 +477,7 @@ def test_include_escape_invalid_mode_and_team_name_are_rejected(tmp_path: Path, 
         ToolContext(cwd=str(tmp_path), model=ScriptedModel([AgentStep(type="assistant", content="no")])),
     )
     assert not blocked.ok
-    assert "team_name" in blocked.output
+    assert "TeamCreate" in blocked.output
 
 
 def test_child_filters_model_alias_and_explore_git_approval(tmp_path: Path, monkeypatch) -> None:

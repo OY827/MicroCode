@@ -6,11 +6,17 @@ from microcode.agents.models import (
     BACKGROUND_ALLOWLIST,
     CUSTOM_EXTRA_DENIED,
     GLOBAL_DENIED_TOOLS,
+    TASK_TOOLS,
+    TEAM_LEAD_TOOLS,
     WRITE_TOOLS,
     AgentDef,
 )
+
 from microcode.tools.registry import ToolRegistry, ToolResult
 from microcode.workspace.guard import is_safe_command
+
+TEAMMATE_DENIED_TOOLS = frozenset({"Agent", "ask_user", "TeamCreate", "TeamDelete"})
+TEAMMATE_EXTRA_TOOLS = frozenset({*TASK_TOOLS, "SendMessage"})
 
 
 def filter_tool_names(
@@ -87,26 +93,92 @@ def build_child_registry(
     return registry
 
 
+def filter_teammate_tool_names(
+    names: list[str],
+    *,
+    definition: AgentDef | None,
+    agent_type: str,
+) -> list[str]:
+    kept = filter_tool_names(
+        names,
+        definition=definition,
+        background=True,
+        explore=agent_type == "explore",
+        plan=agent_type == "plan",
+        verification=agent_type == "verification",
+    )
+    extras = [name for name in names if name in TEAMMATE_EXTRA_TOOLS]
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for name in [*kept, *extras]:
+        if name in TEAMMATE_DENIED_TOOLS or name in seen:
+            continue
+        seen.add(name)
+        ordered.append(name)
+    return ordered
+
+
+def build_teammate_registry(
+    parent: ToolRegistry | None,
+    *,
+    definition: AgentDef | None,
+    agent_type: str,
+    cwd: str = "",
+) -> ToolRegistry:
+    from microcode.tools import builtin_tools
+
+    by_name: dict[str, Any] = {}
+    if parent is not None:
+        by_name.update(parent._tools)
+    else:
+        temp = ToolRegistry(builtin_tools())
+        by_name.update(temp._tools)
+    names = filter_teammate_tool_names(list(by_name), definition=definition, agent_type=agent_type)
+    registry = ToolRegistry([])
+    registry.team_role = "teammate"
+    registry.cwd = str(cwd or getattr(parent, "cwd", "") or "")
+    if parent is not None:
+        registry.mcp_catalog = getattr(parent, "mcp_catalog", None)
+    for name in names:
+        tool = by_name.get(name)
+        if tool is None:
+            continue
+        registry._tools[name] = tool
+    registry.invalidate()
+    return registry
+
+
 def build_skill_hook_registry(tools: ToolRegistry, *, plan_only: bool = False) -> ToolRegistry:
     """Tools for Skill fork and Hook agent: parent tools minus nested Agent entry points."""
 
     from microcode.agents.models import READ_ONLY_TOOLS
 
-    nested = frozenset({"Agent", "task", "explore"})
+    nested = frozenset({"Agent", "task", "explore", *TEAM_LEAD_TOOLS})
     allowed = set(READ_ONLY_TOOLS) | {"load_skill"} if plan_only else None
     visible = {getattr(tool, "name", "") for tool in tools.list()}
     registry = ToolRegistry([])
     registry.mcp_catalog = getattr(tools, "mcp_catalog", None)
     registry.cwd = getattr(tools, "cwd", "")
+    hide_team_tasks = _team_tasks_active(registry.cwd)
     for name, wrapped in tools._tools.items():
         if name not in visible:
             continue
         if name in nested:
             continue
+        if hide_team_tasks and name in TASK_TOOLS:
+            continue
         if allowed is not None and name not in allowed:
             continue
         registry._tools[name] = wrapped
     return registry
+
+
+def _team_tasks_active(cwd: str) -> bool:
+    if not cwd:
+        return False
+    from microcode.teams.manager import get_team_manager
+
+    return get_team_manager(cwd).has_active_team()
 
 
 def explore_command_allowed(tool_name: str, args: dict[str, Any]) -> bool:

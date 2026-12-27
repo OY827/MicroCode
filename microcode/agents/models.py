@@ -20,7 +20,8 @@ WRITE_TOOLS = frozenset(
     }
 )
 TASK_TOOLS = frozenset({"TaskList", "TaskGet", "TaskCreate", "TaskUpdate"})
-GLOBAL_DENIED_TOOLS = frozenset({"Agent", "ask_user", *TASK_TOOLS})
+TEAM_LEAD_TOOLS = frozenset({"TeamCreate", "TeamDelete", "SendMessage"})
+GLOBAL_DENIED_TOOLS = frozenset({"Agent", "ask_user", *TASK_TOOLS, *TEAM_LEAD_TOOLS})
 BACKGROUND_ALLOWLIST = frozenset(
     {
         "list_files",
