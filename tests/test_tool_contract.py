@@ -135,6 +135,19 @@ def test_builtin_registry_lists_spec_tool_names() -> None:
     assert create_default_tool_registry().find("run_command") is None
 
 
+def test_bash_prompt_and_description_name_the_platform_shell() -> None:
+    from microcode.app.main import SYSTEM_PROMPT
+    from microcode.tools.run_command import bash_tool
+
+    for text in (bash_tool.description, SYSTEM_PROMPT):
+        assert "cmd.exe" in text
+        assert "/bin/sh" in text
+        assert "dir" in text
+        assert "type" in text
+        assert "ls" in text
+        assert "cat" in text
+
+
 def test_mcp_cli_adds_connected_tools_to_registry(tmp_path) -> None:
     import sys
     from pathlib import Path

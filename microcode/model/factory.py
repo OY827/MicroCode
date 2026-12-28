@@ -22,8 +22,19 @@ def create_model_adapter(
     if not config.is_configured:
         return MockModelAdapter()
     protocol = resolve_protocol(config)
-    chat = chat_model if chat_model is not None else _build_chat_model(config, protocol)
-    return LangChainModelAdapter(chat, tools, config=config, stream=stream)
+    if chat_model is not None:
+        chat = chat_model
+        chat_factory = None
+    else:
+        chat = _build_chat_model(config, protocol)
+        chat_factory = lambda: _build_chat_model(config, protocol)
+    return LangChainModelAdapter(
+        chat,
+        tools,
+        config=config,
+        stream=stream,
+        chat_factory=chat_factory,
+    )
 
 
 def _build_chat_model(config: ModelConfig, protocol: str):

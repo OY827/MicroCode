@@ -160,6 +160,26 @@ def test_change_detection_and_fail_closed(tmp_path: Path, monkeypatch) -> None:
     assert has_unpushed_commits(worktree.path) is True
 
 
+def test_setup_files_and_pycache_are_not_worktree_changes(tmp_path: Path) -> None:
+    _init_repo(tmp_path)
+    (tmp_path / ".gitignore").write_text(".env\n.venv/\n", encoding="utf-8")
+    _git(tmp_path, "add", ".gitignore")
+    _git(tmp_path, "commit", "-m", "stop ignoring microcode")
+    local = tmp_path / ".microcode"
+    local.mkdir()
+    (local / "permissions.local.yaml").write_text("rules: []\n", encoding="utf-8")
+    manager = WorktreeManager(tmp_path)
+    worktree = manager.create("agent-setup011")
+    status = _git(Path(worktree.path), "status", "--porcelain")
+    assert ".microcode" in status.stdout
+    cache = Path(worktree.path) / "pkg" / "__pycache__"
+    cache.mkdir(parents=True)
+    (cache / "mod.cpython-312.pyc").write_text("bytecode\n", encoding="utf-8")
+    assert has_worktree_changes(worktree.path, worktree.head_commit) is False
+    manager.remove("agent-setup011")
+    assert not Path(worktree.path).exists()
+
+
 def test_remove_rejects_dirty_worktree(tmp_path: Path) -> None:
     _init_repo(tmp_path)
     manager = WorktreeManager(tmp_path)

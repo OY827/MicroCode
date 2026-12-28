@@ -27,6 +27,7 @@ class AgentTask:
     thread: threading.Thread | None = None
     cancel: Any = None
     notified: bool = False
+    session_id: str = ""
 
     def duration_seconds(self) -> float:
         end = self.finished_at if self.finished_at is not None else time.time()
@@ -48,6 +49,7 @@ class TaskManager:
         agent_type: str,
         background: bool,
         cancel: Any = None,
+        session_id: str = "",
     ) -> AgentTask:
         task = AgentTask(
             id=uuid.uuid4().hex[:12],
@@ -55,6 +57,7 @@ class TaskManager:
             agent_type=agent_type or "fork",
             background=background,
             cancel=cancel,
+            session_id=str(session_id or ""),
         )
         with self._lock:
             self._tasks[task.id] = task

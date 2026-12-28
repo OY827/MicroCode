@@ -26,11 +26,14 @@ def _create_validate(input_data: dict) -> dict:
 
 
 def _create_run(input_data: dict, context) -> ToolResult:
+    from microcode.agents.runtime import current_turn
+
     try:
         team = get_team_manager(_control_cwd(context)).create(
             input_data["team_name"],
             description=input_data.get("description") or "",
             agent_type=input_data.get("agent_type") or "",
+            session_id=str(current_turn().get("session_id") or ""),
         )
     except TeamError as exc:
         return ToolResult(ok=False, output=str(exc))
@@ -88,7 +91,8 @@ def make_team_lifecycle_tools():
         make_tool(
             name="TeamDelete",
             description=(
-                "Delete the active agent team. team_name is optional. "
+                "Delete the active agent team, or a leftover team on disk by team_name. "
+                "team_name is optional for the active team. "
                 "discard defaults to false and refuses to drop unmerged teammate worktrees."
             ),
             input_schema={

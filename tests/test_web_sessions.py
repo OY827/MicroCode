@@ -58,6 +58,7 @@ def test_saved_local_result_reloads_with_the_same_roles(tmp_path, monkeypatch: p
     listed = client.get("/api/sessions")
     assert listed.status_code == 200
     assert listed.json()["sessions"][0]["id"] == session_id
+    assert listed.json()["sessions"][0]["title"] == session_id
     assert listed.json()["sessions"][0]["message_count"] == 1
 
     loaded = client.get(f"/api/sessions/{session_id}")
@@ -140,6 +141,60 @@ def test_delete_session_drops_its_graph_thread(tmp_path, monkeypatch: pytest.Mon
     deleted = client.delete(f"/api/sessions/{session_id}")
     assert deleted.status_code == 200
     assert load_thread_messages(str(tmp_path), session_id) is None
+
+
+def test_session_list_uses_short_title_from_first_user_message(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    client = TestClient(create_app(str(tmp_path)))
+    empty_id = client.post("/api/sessions").json()["id"]
+    titled_id = client.post("/api/sessions").json()["id"]
+    store = SessionStore(tmp_path)
+    session = store.load(titled_id)
+    session.messages.append({"role": "assistant", "content": "hello"})
+    session.messages.append(
+        {
+            "role": "user",
+            "content": "  Review the cartoon workbench layout and keep the right pane editable  ",
+        }
+    )
+    store.save(session)
+
+    listed = {item["id"]: item for item in client.get("/api/sessions").json()["sessions"]}
+    assert listed[empty_id]["title"] == empty_id
+    expected = "Review the cartoon workbench layout and keep the right pane editable"[:40]
+    assert listed[titled_id]["title"] == expected
+    assert len(listed[titled_id]["title"]) == 40
+
+
+def test_session_title_ignores_injected_team_notifications(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    client = TestClient(create_app(str(tmp_path)))
+    session_id = client.post("/api/sessions").json()["id"]
+    store = SessionStore(tmp_path)
+    session = store.load(session_id)
+    session.messages.append(
+        {
+            "role": "user",
+            "content": (
+                "继续任务\n"
+                "<team-notification>\nfrom: documenter\nkind: message\ntype: text\n"
+                "summary: worktree 顶层文件列表\nmessage: done\n</team-notification>\n"
+                "<task-notification>\nid: 1\nname: explore\nstatus: Done\nresult: ok\n</task-notification>"
+            ),
+        }
+    )
+    session.messages.append(
+        {
+            "role": "user",
+            "content": "<team-notification>\nfrom: tester\nkind: idle\ntype: idle\nsummary: tester idle\nmessage: tester is idle\n</team-notification>",
+        }
+    )
+    store.save(session)
+
+    listed = {item["id"]: item for item in client.get("/api/sessions").json()["sessions"]}
+    assert listed[session_id]["title"] == "继续任务"
+    assert listed[session_id]["full_title"] == "继续任务"
+    assert "<team-notification>" not in listed[session_id]["full_title"]
 
 
 def test_unknown_session_returns_404(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:

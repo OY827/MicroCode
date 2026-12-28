@@ -64,6 +64,7 @@ class AgentTeam:
     config_path: str = ""
     members: list[TeammateInfo] = field(default_factory=list)
     coordinator_mode: bool = False
+    session_id: str = ""
 
     def to_config(self) -> dict:
         return {
@@ -73,6 +74,7 @@ class AgentTeam:
             "agent_type": self.agent_type,
             "backend_type": "in-process",
             "coordinator_mode": self.coordinator_mode,
+            "session_id": self.session_id,
             "members": [
                 {
                     "name": member.name,

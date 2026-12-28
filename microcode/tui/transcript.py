@@ -14,9 +14,22 @@ def _kind_prefix(entry: TranscriptEntry) -> str:
     if entry.kind == "tool":
         name = entry.tool_name or "tool"
         status = entry.status or "running"
-        color = colors.tool_error if status == "error" else colors.tool
-        mark = {"running": "…", "success": "ok", "error": "err"}.get(status, status)
-        return f"{color}{name} [{mark}]{RESET}"
+        color = colors.tool_error if status in {"error", "stopped"} else colors.tool
+        mark = {
+            "running": "…",
+            "success": "ok",
+            "error": "err",
+            "stopped": "stop",
+            "waiting": "wait",
+        }.get(status, status)
+        word = {
+            "running": "Running",
+            "success": "Done",
+            "error": "Failed",
+            "stopped": "Stopped",
+            "waiting": "Waiting",
+        }.get(status, str(status))
+        return f"{color}{name} [{mark}] {word}{RESET}"
     if entry.kind == "progress":
         return f"{colors.progress}…{RESET}"
     return f"{colors.assistant}microcode{RESET}"

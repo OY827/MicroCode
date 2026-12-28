@@ -92,6 +92,9 @@ bash_tool = make_tool(
     name="Bash",
     description=(
         "Run a shell command in the workspace. Pipes, &&, and redirection are allowed. "
+        "The command runs through the platform shell: /bin/sh on POSIX and cmd.exe on Windows. "
+        "On Windows use cmd.exe syntax such as dir, type, copy, and del instead of ls, cat, cp, and rm; "
+        "use powershell -NoProfile -Command for PowerShell features. "
         "Use this to run tests or scripts after editing files. Default timeout is 30 seconds. "
         "Set background=true to start the command and return a job id immediately; "
         "collect output later with await_job. Destructive git/disk commands are refused."

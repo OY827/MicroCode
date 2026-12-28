@@ -209,6 +209,7 @@ def spawn_teammate(input_data: dict[str, Any], context: ToolContext) -> ToolResu
         "permission_mode": child_context.permission_mode,
         "agent_type": agent_type or "fork",
         "plan_mode_required": member.plan_mode_required,
+        "session_id": str(team.session_id or turn.get("session_id") or ""),
     }
     with _LOCK:
         _RECIPES[agent_id] = recipe

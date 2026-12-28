@@ -210,6 +210,90 @@ def test_leftover_team_dir_gets_numeric_suffix_and_is_not_restored(tmp_path: Pat
     assert get_team_manager(tmp_path).active.name == "crew2"
 
 
+def test_team_delete_cleans_leftover_team_and_its_worktrees(tmp_path: Path) -> None:
+    _init_repo(tmp_path)
+    (tmp_path / ".gitignore").write_text(".env\n.venv/\n", encoding="utf-8")
+    _git(tmp_path, "add", ".gitignore")
+    _git(tmp_path, "commit", "-m", "stop ignoring microcode")
+    local = tmp_path / ".microcode"
+    local.mkdir()
+    (local / "permissions.local.yaml").write_text("rules: []\n", encoding="utf-8")
+    tools = create_default_tool_registry(str(tmp_path))
+    context = _context(tmp_path)
+    created = tools.execute("TeamCreate", {"team_name": "crew"}, context)
+    assert created.ok, created.output
+    clean_tree = get_manager(tmp_path).create("team-crew/alice")
+    dirty_tree = get_manager(tmp_path).create("team-crew/bob")
+    Path(dirty_tree.path, "server.py").write_text("print('bob')\n", encoding="utf-8")
+    get_team_manager(tmp_path).register_teammate(
+        TeammateInfo(
+            name="alice",
+            agent_id="a1",
+            is_active=False,
+            worktree_path=clean_tree.path,
+            worktree_name=clean_tree.name,
+        )
+    )
+    get_team_manager(tmp_path).register_teammate(
+        TeammateInfo(
+            name="bob",
+            agent_id="b1",
+            is_active=False,
+            worktree_path=dirty_tree.path,
+            worktree_name=dirty_tree.name,
+        )
+    )
+    reset_team_managers()
+    reset_managers()
+    blocked = tools.execute("TeamDelete", {"team_name": "crew"}, context)
+    assert not blocked.ok
+    assert dirty_tree.path in blocked.output
+    assert Path(clean_tree.path).is_dir()
+    assert Path(dirty_tree.path).is_dir()
+    discarded = tools.execute("TeamDelete", {"team_name": "crew", "discard": True}, context)
+    assert discarded.ok, discarded.output
+    assert not Path(clean_tree.path).exists()
+    assert not Path(dirty_tree.path).exists()
+    assert not team_dir(tmp_path, "crew").exists()
+
+
+def test_team_delete_leftover_with_setup_only_worktree_needs_no_discard(tmp_path: Path) -> None:
+    _init_repo(tmp_path)
+    (tmp_path / ".gitignore").write_text(".env\n.venv/\n", encoding="utf-8")
+    _git(tmp_path, "add", ".gitignore")
+    _git(tmp_path, "commit", "-m", "stop ignoring microcode")
+    local = tmp_path / ".microcode"
+    local.mkdir()
+    (local / "permissions.local.yaml").write_text("rules: []\n", encoding="utf-8")
+    tools = create_default_tool_registry(str(tmp_path))
+    context = _context(tmp_path)
+    created = tools.execute("TeamCreate", {"team_name": "crew"}, context)
+    assert created.ok, created.output
+    worktree = get_manager(tmp_path).create("team-crew/alice")
+    assert (Path(worktree.path) / ".microcode" / "permissions.local.yaml").is_file()
+    reset_team_managers()
+    reset_managers()
+    deleted = tools.execute("TeamDelete", {"team_name": "crew"}, context)
+    assert deleted.ok, deleted.output
+    assert not Path(worktree.path).exists()
+    assert not team_dir(tmp_path, "crew").exists()
+
+
+def test_team_delete_can_remove_leftover_while_another_team_is_active(tmp_path: Path) -> None:
+    tools = create_default_tool_registry(str(tmp_path))
+    context = _context(tmp_path)
+    first = tools.execute("TeamCreate", {"team_name": "old"}, context)
+    assert first.ok, first.output
+    reset_team_managers()
+    second = tools.execute("TeamCreate", {"team_name": "current"}, context)
+    assert second.ok, second.output
+    deleted = tools.execute("TeamDelete", {"team_name": "old"}, context)
+    assert deleted.ok, deleted.output
+    assert not team_dir(tmp_path, "old").exists()
+    assert team_dir(tmp_path, "current").is_dir()
+    assert get_team_manager(tmp_path).active is not None
+
+
 def test_team_delete_requires_active_idle_matching_team(tmp_path: Path) -> None:
     tools = create_default_tool_registry(str(tmp_path))
     context = _context(tmp_path)

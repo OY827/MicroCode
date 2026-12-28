@@ -727,9 +727,9 @@ def test_web_startup_connects_local_mcp(tmp_path: Path) -> None:
         assert "not connected in web" not in body
         app_src = Path(__file__).resolve().parents[1] / "web" / "src" / "App.jsx"
         layout = app_src.read_text(encoding="utf-8")
-        assert "tree-pane" in layout
-        assert "editor-pane" in layout
+        assert "nav-pane" in layout
         assert "chat-pane" in layout
+        assert "result-pane" in layout
         assert "connect_mcp" not in layout
 
 

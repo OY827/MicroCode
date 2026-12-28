@@ -28,8 +28,20 @@ def invoke_tool(
     catalog = tools.mcp_catalog
     if catalog is not None and catalog.is_hidden(tool_name):
         if catalog.is_mcp_tool(tool_name):
-            return ToolResult(ok=False, output=f"MCP tool {tool_name} is not discovered")
-        return ToolResult(ok=False, output=f"{tool_name} is not discovered")
+            return ToolResult(
+                ok=False,
+                output=(
+                    f"MCP tool {tool_name} is not discovered. "
+                    f"Call ToolSearch with query 'select:{tool_name}' first."
+                ),
+            )
+        return ToolResult(
+            ok=False,
+            output=(
+                f"{tool_name} is not discovered. "
+                f"Call ToolSearch with query 'select:{tool_name}' first."
+            ),
+        )
     if tools.find(tool_name) is None:
         return ToolResult(ok=False, output=f"Unknown tool: {tool_name}")
 

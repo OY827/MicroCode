@@ -220,8 +220,10 @@ def changed_files(session, cwd: str) -> list[dict]:
         except ValueError:
             continue
         before = entry.content if entry.existed else ""
+        exists_now = False
         if target.is_file():
             after = target.read_text(encoding="utf-8", errors="replace")
+            exists_now = True
         elif target.exists():
             continue
         else:
@@ -229,8 +231,35 @@ def changed_files(session, cwd: str) -> list[dict]:
         added, removed = line_delta(before, after)
         if added == 0 and removed == 0:
             continue
-        files.append({"path": path, "added": added, "removed": removed})
+        if not exists_now:
+            action = "deleted"
+        elif not entry.existed:
+            action = "added"
+        else:
+            action = "modified"
+        from microcode.workspace.edit import render_unified_diff
+
+        diff = render_unified_diff(path, before, after, max_lines=200)
+        files.append(
+            {
+                "path": path,
+                "added": added,
+                "removed": removed,
+                "action": action,
+                "diff": diff,
+            }
+        )
     return files
+
+
+def group_changes(files: list[dict]) -> dict[str, list[dict]]:
+    """Group session changes by added, modified and deleted for the right pane."""
+
+    groups: dict[str, list[dict]] = {"added": [], "modified": [], "deleted": []}
+    for item in files:
+        action = str(item.get("action") or "modified")
+        groups.setdefault(action, []).append(item)
+    return groups
 
 
 def load_groups(session) -> list[CheckpointGroup]:

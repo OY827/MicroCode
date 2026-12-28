@@ -8,8 +8,8 @@ from typing import Any, Callable
 
 from microcode.model.factory import model_label
 from microcode.app.repl import apply_local_command, handle_local_command, run_user_turn
-from microcode.session.store import Session
 from microcode.memory.note import finish_session_memory
+from microcode.session.store import Session
 from microcode.app.shortcuts import execute_tool_shortcut, parse_tool_shortcut
 from microcode.tools.registry import WriteDecision
 from microcode.tui.chrome import (
@@ -287,8 +287,8 @@ def submit_line(ctx: TuiContext, state: ScreenState, text: str, rerender: Callab
     stripped = text.strip()
     if not stripped:
         return False
-    _remember_history(state, stripped)
     local_name = handle_local_command(stripped)
+    _remember_history(state, stripped)
     if local_name == "exit":
         apply_local_command(
             stripped,
@@ -308,6 +308,7 @@ def submit_line(ctx: TuiContext, state: ScreenState, text: str, rerender: Callab
         )
         return True
     state.push("user", stripped)
+    state.last_user_request = stripped
 
     if stripped.lower() in {"/collapse"}:
         collapsed = 0
@@ -389,8 +390,10 @@ def _start_worker(
     rerender: Callable[[], None],
     work: Callable[[], None],
 ) -> None:
+    from microcode.turn_status import DONE, FAILED, STOPPED, WORKING
+
     state.is_busy = True
-    state.status = "Working..."
+    state.status = WORKING
     state.agent_done = False
     state.agent_error = None
     rerender()
@@ -404,7 +407,10 @@ def _start_worker(
         finally:
             state.is_busy = False
             state.active_tool = None
-            state.status = None
+            if state.agent_error:
+                state.status = FAILED
+            elif state.status not in {STOPPED, FAILED}:
+                state.status = DONE
             state.stream_entry_id = None
             state.agent_done = True
             rerender()
@@ -416,21 +422,47 @@ def _bind_prompts(
     state: ScreenState,
     rerender: Callable[[], None],
     cancel=None,
+    *,
+    cwd: str = "",
 ) -> tuple[Callable, Callable, Callable]:
+    from microcode.review import approval_reason, pending_changes
+
     approval_event = threading.Event()
     approval_box: dict[str, str] = {}
     ask_event = threading.Event()
     ask_box: dict[str, str] = {}
 
     def on_approve(summary: str):
-        state.pending = PendingPrompt(kind="approve", summary=summary)
+        from microcode.agent.cancel import wait_for_flag
+        from microcode.turn_status import STOPPED, WAITING, WORKING
+
+        summary_text = str(summary)
+        reason = approval_reason(state.active_tool_input, state.last_user_request)
+        changes = pending_changes(state.active_tool_name, state.active_tool_input, cwd)
+        if changes:
+            counts = "; ".join(
+                f"{item['path']} +{item['added']} -{item['removed']}"
+                for item in changes[:3]
+            )
+            if len(changes) > 3:
+                counts += f"; +{len(changes) - 3} more file(s)"
+            headline = counts + (f" · {reason}" if reason else "")
+            summary_text = f"{headline}\n{summary_text}"
+
+        state.pending = PendingPrompt(kind="approve", summary=summary_text)
+        state.status = WAITING
         approval_box.clear()
         approval_event.clear()
         rerender()
-        from microcode.agent.cancel import wait_for_flag
-
-        wait_for_flag(approval_event, cancel)
+        try:
+            wait_for_flag(approval_event, cancel)
+        except BaseException:
+            state.pending = None
+            state.status = STOPPED
+            rerender()
+            raise
         state.pending = None
+        state.status = WORKING
         rerender()
         decision = approval_box.get("decision", "no")
         if decision == "always":
@@ -440,14 +472,23 @@ def _bind_prompts(
         return decision == "yes"
 
     def on_ask(question: str) -> str:
+        from microcode.agent.cancel import wait_for_flag
+        from microcode.turn_status import STOPPED, WAITING, WORKING
+
         state.pending = PendingPrompt(kind="ask", summary=question)
+        state.status = WAITING
         ask_box.clear()
         ask_event.clear()
         rerender()
-        from microcode.agent.cancel import wait_for_flag
-
-        wait_for_flag(ask_event, cancel)
+        try:
+            wait_for_flag(ask_event, cancel)
+        except BaseException:
+            state.pending = None
+            state.status = STOPPED
+            rerender()
+            raise
         state.pending = None
+        state.status = WORKING
         rerender()
         return ask_box.get("answer", "")
 
@@ -462,18 +503,33 @@ def _bind_prompts(
         ask_event.set()
 
     def on_revise(path: str, proposed: str, preview: str) -> WriteDecision:
+        from microcode.agent.cancel import wait_for_flag
+        from microcode.review import diff_counts
+        from microcode.turn_status import STOPPED, WAITING, WORKING
+
+        added, removed = diff_counts(preview)
+        reason = approval_reason(state.active_tool_input, state.last_user_request)
+        headline = f"Write {path}? +{added} -{removed}"
+        if reason:
+            headline = f"{headline} · {reason}"
         state.pending = PendingPrompt(
             kind="approve",
-            summary=f"Write {path}?\n{preview}",
+            summary=f"{headline}\n{preview}",
             proposed=proposed,
         )
+        state.status = WAITING
         approval_box.clear()
         approval_event.clear()
         rerender()
-        from microcode.agent.cancel import wait_for_flag
-
-        wait_for_flag(approval_event, cancel)
+        try:
+            wait_for_flag(approval_event, cancel)
+        except BaseException:
+            state.pending = None
+            state.status = STOPPED
+            rerender()
+            raise
         state.pending = None
+        state.status = WORKING
         rerender()
         decision = approval_box.get("decision", "no")
         if decision == "edit":
@@ -495,27 +551,37 @@ def _tool_callbacks(state: ScreenState, rerender: Callable[[], None]) -> dict:
     pending_tools: dict[str, list[int]] = {}
 
     def on_tool_start(name: str, args: dict) -> None:
+        from microcode.turn_status import WORKING
+
+        state.active_tool_name = str(name or "")
+        state.active_tool_input = dict(args) if isinstance(args, dict) else {}
         preview = str(args)
         if len(preview) > 120:
             preview = preview[:120] + "..."
         entry_id = state.push("tool", preview, tool_name=name, status="running")
         pending_tools.setdefault(name, []).append(entry_id)
         state.active_tool = name
-        state.status = f"Running {name}..."
+        state.status = WORKING
         rerender()
 
     def on_tool_result(name: str, output: str, is_error: bool) -> None:
+        from microcode.agent.loop import INTERRUPTED_MESSAGE
+        from microcode.turn_status import WORKING
+
         ids = pending_tools.get(name) or []
         entry_id = ids.pop(0) if ids else None
         entry = state.find(entry_id) if entry_id is not None else None
         if entry is not None:
             entry.body = output
-            entry.status = "error" if is_error else "success"
+            if is_error and output.strip() == INTERRUPTED_MESSAGE:
+                entry.status = "stopped"
+            else:
+                entry.status = "error" if is_error else "success"
             entry.collapsed = True
             summary = output.strip().splitlines()[0] if output.strip() else ("error" if is_error else "ok")
             entry.collapsed_summary = summary[:80]
         state.active_tool = None
-        state.status = "Thinking..."
+        state.status = WORKING
         rerender()
 
     def on_text_delta(chunk: str) -> None:
@@ -570,7 +636,12 @@ def _tool_callbacks(state: ScreenState, rerender: Callable[[], None]) -> dict:
                 entry.collapsed = False
             rerender()
         elif kind == "stop" and event.get("reason"):
-            state.status = f"Stopped: {event['reason']}"
+            from microcode.turn_status import status_from_stop_reason
+
+            reason = str(event["reason"])
+            state.status = status_from_stop_reason(
+                reason, error=reason in {"error", "api_error"}
+            )
             rerender()
         elif kind == "hook" and event.get("text"):
             state.push("progress", str(event["text"]))
@@ -588,8 +659,13 @@ def _tool_callbacks(state: ScreenState, rerender: Callable[[], None]) -> dict:
 
 
 def _run_shortcut(ctx: TuiContext, state: ScreenState, shortcut, rerender: Callable[[], None]) -> None:
-    on_approve, _on_ask, on_revise = _bind_prompts(state, rerender)
+    on_approve, _on_ask, on_revise = _bind_prompts(state, rerender, cwd=ctx.cwd)
     callbacks = _tool_callbacks(state, rerender)
+    state.active_tool = shortcut.tool_name
+    state.active_tool_name = str(shortcut.tool_name or "")
+    state.active_tool_input = (
+        dict(shortcut.input_data) if isinstance(shortcut.input_data, dict) else {}
+    )
     state.push("tool", str(shortcut.input_data), tool_name=shortcut.tool_name, status="running")
     entry_id = state.transcript[-1].id
 
@@ -637,11 +713,18 @@ def _run_turn(
     from microcode.agent.cancel import TurnCancel
 
     token = TurnCancel()
-    state.cancel_turn = token.cancel
+    from microcode.turn_status import STOPPED
+
+    def request_cancel() -> None:
+        token.cancel()
+        state.status = STOPPED
+        rerender()
+
+    state.cancel_turn = request_cancel
     from microcode.agents.tasks import get_task_manager
 
     state.background_turn = lambda: get_task_manager(ctx.cwd).request_background()
-    on_approve, on_ask, on_revise = _bind_prompts(state, rerender, token)
+    on_approve, on_ask, on_revise = _bind_prompts(state, rerender, token, cwd=ctx.cwd)
     callbacks = _tool_callbacks(state, rerender)
     ctx.messages = run_user_turn(
         model=ctx.model,

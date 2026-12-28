@@ -7,14 +7,16 @@ from microcode.worktree.models import WorktreeChanges
 
 EXCLUDED_COMMIT_PATHS = (".env",)
 LINKED_DIRS = (".venv", "venv", "node_modules", "vendor")
+ARTIFACT_DIR_NAMES = frozenset({"__pycache__", ".pytest_cache"})
+ARTIFACT_SUFFIXES = (".pyc", ".pyo")
 
 
 def count_worktree_changes(wt_path: str, head_commit: str) -> WorktreeChanges:
     try:
-        status = run_git(["status", "--porcelain"], wt_path)
+        status = run_git(["status", "--porcelain", "--untracked-files=all"], wt_path)
         if status.returncode != 0:
             return WorktreeChanges(uncommitted=1, new_commits=1)
-        uncommitted = 1 if status.stdout.strip() else 0
+        uncommitted = 1 if _effective_status_lines(status.stdout) else 0
         if not head_commit:
             return WorktreeChanges(uncommitted=uncommitted or 1, new_commits=1)
         counted = run_git(["rev-list", "--count", f"{head_commit}..HEAD"], wt_path)
@@ -84,18 +86,28 @@ def discover_repo_root(wt_path: str) -> str | None:
 
 
 def has_uncommitted_effective_changes(wt_path: str) -> bool:
-    status = run_git(["status", "--porcelain"], wt_path)
+    status = run_git(["status", "--porcelain", "--untracked-files=all"], wt_path)
     if status.returncode != 0:
         return True
-    for raw in status.stdout.splitlines():
+    return bool(_effective_status_lines(status.stdout))
+
+
+def _effective_status_lines(output: str) -> list[str]:
+    lines: list[str] = []
+    for raw in output.splitlines():
         path = porcelain_path(raw)
         if path and not ignored_setup_path(path):
-            return True
-    return False
+            lines.append(raw)
+    return lines
 
 
 def ignored_setup_path(path: str) -> bool:
     normalized = path.replace("\\", "/").strip("/")
+    parts = [part for part in normalized.split("/") if part]
+    if any(part in ARTIFACT_DIR_NAMES for part in parts):
+        return True
+    if normalized.endswith(ARTIFACT_SUFFIXES):
+        return True
     if normalized in EXCLUDED_COMMIT_PATHS or normalized.startswith(".env/"):
         return True
     if normalized == ".microcode" or normalized.startswith(".microcode/"):

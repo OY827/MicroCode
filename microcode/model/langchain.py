@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+import threading
+from typing import Any, Callable
 
 from langchain_core.messages import AIMessage, AIMessageChunk
 
@@ -13,11 +14,50 @@ from microcode.types import AgentStep, ChatMessage
 class LangChainModelAdapter:
     """ModelAdapter whose next() calls an injected LangChain chat model."""
 
-    def __init__(self, chat: Any, tools: ToolRegistry, *, config: Any = None, stream: bool = True) -> None:
+    def __init__(
+        self,
+        chat: Any,
+        tools: ToolRegistry,
+        *,
+        config: Any = None,
+        stream: bool = True,
+        chat_factory: Callable[[], Any] | None = None,
+    ) -> None:
         self.chat = chat
         self.tools = tools
         self.config = config
         self.stream = stream
+        self._chat_factory = chat_factory
+        self._loop_lock = threading.Lock()
+        self._default_loop: asyncio.AbstractEventLoop | None = None
+        self._loop_chats: dict[int, tuple[asyncio.AbstractEventLoop, Any]] = {}
+
+    def _chat_for_loop(self) -> Any:
+        """Async HTTP clients are bound to the loop that first awaits them.
+
+        Teammates and sub-agents run in their own threads and event loops. Reusing the
+        parent chat client there raises "bound to a different event loop", so each loop
+        gets its own chat instance built from the original model config.
+        """
+
+        if self._chat_factory is None:
+            return self.chat
+        loop = asyncio.get_running_loop()
+        key = id(loop)
+        with self._loop_lock:
+            for stale_key, (stale_loop, _chat) in list(self._loop_chats.items()):
+                if stale_loop.is_closed():
+                    self._loop_chats.pop(stale_key, None)
+            entry = self._loop_chats.get(key)
+            if entry is not None and entry[0] is loop:
+                return entry[1]
+            if self._default_loop is None or self._default_loop is loop:
+                self._default_loop = loop
+                chat = self.chat
+            else:
+                chat = self._chat_factory()
+            self._loop_chats[key] = (loop, chat)
+            return chat
 
     def next(
         self,
@@ -46,7 +86,7 @@ class LangChainModelAdapter:
         on_thinking_delta: Any = None,
     ) -> AgentStep:
         converted = to_langchain_messages(messages)
-        runnable = self._bound() if bind_tools else self.chat
+        runnable = self._bound(self.chat) if bind_tools else self.chat
         if self.stream and (on_text_delta is not None or on_thinking_delta is not None):
             return agent_step_from_ai_message(
                 _consume_stream(runnable, converted, on_text_delta, on_thinking_delta)
@@ -60,9 +100,10 @@ class LangChainModelAdapter:
         on_thinking_delta: Any = None,
     ) -> AgentStep:
         converted = to_langchain_messages(messages)
-        runnable = self._bound()
+        chat = self._chat_for_loop()
+        runnable = self._bound(chat)
         if self.stream and (on_text_delta is not None or on_thinking_delta is not None):
-            if _chat_defines(self.chat, "_astream"):
+            if _chat_defines(chat, "_astream"):
                 message = await _consume_astream(
                     runnable, converted, on_text_delta, on_thinking_delta
                 )
@@ -73,7 +114,7 @@ class LangChainModelAdapter:
                     _consume_stream, runnable, converted, on_text_delta, on_thinking_delta
                 )
             return agent_step_from_ai_message(message)
-        if _chat_defines(self.chat, "_agenerate"):
+        if _chat_defines(chat, "_agenerate"):
             message = await runnable.ainvoke(converted)
         else:
             # Default ainvoke runs _generate in LangChain's executor. On Windows,
@@ -81,11 +122,12 @@ class LangChainModelAdapter:
             message = await _ainvoke_interrupt_safe(runnable, converted)
         return agent_step_from_ai_message(message)
 
-    def _bound(self) -> Any:
+    def _bound(self, chat: Any | None = None) -> Any:
+        target = self.chat if chat is None else chat
         listed = self.tools.list()
         if not listed:
-            return self.chat
-        return self.chat.bind_tools(listed)
+            return target
+        return target.bind_tools(listed)
 
 
 def _chat_defines(chat: Any, name: str) -> bool:
@@ -132,12 +174,7 @@ def _consume_stream(
         if text and on_text_delta is not None:
             on_text_delta(text)
         chunks.append(piece)
-    if not chunks:
-        return AIMessage(content="")
-    combined = chunks[0]
-    for chunk in chunks[1:]:
-        combined = combined + chunk
-    return combined
+    return _merge_stream_chunks(chunks)
 
 
 async def _consume_astream(
@@ -156,11 +193,31 @@ async def _consume_astream(
         if text and on_text_delta is not None:
             on_text_delta(text)
         chunks.append(piece)
+    return _merge_stream_chunks(chunks)
+
+
+def _merge_stream_chunks(chunks: list[AIMessageChunk]) -> AIMessage:
+    """Merge stream chunks without summing cumulative usage metadata.
+
+    Some OpenAI-compatible gateways attach running usage to every chunk. Adding chunks
+    with ``+`` sums ``usage_metadata`` and can inflate input tokens by the chunk count.
+    Keep the last non-zero usage report instead; content and tool calls still merge.
+    """
+
     if not chunks:
         return AIMessage(content="")
     combined = chunks[0]
     for chunk in chunks[1:]:
         combined = combined + chunk
+    usage: dict[str, Any] | None = None
+    for chunk in chunks:
+        candidate = getattr(chunk, "usage_metadata", None)
+        if isinstance(candidate, dict) and (
+            candidate.get("input_tokens") or candidate.get("output_tokens")
+        ):
+            usage = dict(candidate)
+    if usage is not None:
+        combined.usage_metadata = usage
     return combined
 
 

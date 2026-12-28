@@ -102,7 +102,13 @@ def apply_file_change(
     )
 
 
-def render_unified_diff(path: str, old_content: str, new_content: str) -> str:
+def render_unified_diff(
+    path: str,
+    old_content: str,
+    new_content: str,
+    *,
+    max_lines: int = PREVIEW_LINE_LIMIT,
+) -> str:
     diff = list(
         unified_diff(
             old_content.splitlines(),
@@ -114,9 +120,9 @@ def render_unified_diff(path: str, old_content: str, new_content: str) -> str:
     )
     if not diff:
         return "(no textual diff)"
-    if len(diff) > PREVIEW_LINE_LIMIT:
-        omitted = len(diff) - PREVIEW_LINE_LIMIT
-        diff = diff[:PREVIEW_LINE_LIMIT] + [f"... ({omitted} more diff lines omitted)"]
+    if max_lines > 0 and len(diff) > max_lines:
+        omitted = len(diff) - max_lines
+        diff = diff[:max_lines] + [f"... ({omitted} more diff lines omitted)"]
     return "\n".join(diff)
 
 

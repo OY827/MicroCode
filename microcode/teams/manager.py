@@ -66,7 +66,14 @@ class TeamManager:
     def has_active_team(self) -> bool:
         return self.active is not None
 
-    def create(self, team_name: str, *, description: str = "", agent_type: str = "") -> AgentTeam:
+    def create(
+        self,
+        team_name: str,
+        *,
+        description: str = "",
+        agent_type: str = "",
+        session_id: str = "",
+    ) -> AgentTeam:
         error = validate_team_name(team_name)
         if error:
             raise TeamError(error)
@@ -87,6 +94,7 @@ class TeamManager:
                 agent_type=str(agent_type or "").strip(),
                 config_path=str(path / "config.json"),
                 coordinator_mode=coordinator_enabled(),
+                session_id=str(session_id or ""),
             )
             self._write_config(team)
             self.active = team
@@ -157,11 +165,85 @@ class TeamManager:
         state = "missing" if member is None else str(member.is_active)
         raise TeamError(f"teammate did not become idle: {name_or_id} ({state})")
 
+    def leftover_team_names(self) -> list[str]:
+        root = teams_root(self.workspace)
+        if not root.is_dir():
+            return []
+        return sorted(path.name for path in root.iterdir() if path.is_dir())
+
+    def _leftover_team_path(self, team_name: str) -> Path | None:
+        error = validate_team_name(team_name)
+        if error:
+            return None
+        try:
+            path = team_dir(self.workspace, team_name)
+        except TeamError:
+            return None
+        return path if path.is_dir() else None
+
+    def _leftover_team_worktrees(self, team_name: str) -> list[tuple[str, str]]:
+        root = Path(self.workspace) / ".microcode" / "worktrees"
+        if not root.is_dir():
+            return []
+        prefix = f"team-{team_name}+"
+        entries: list[tuple[str, str]] = []
+        for child in sorted(root.iterdir()):
+            if not child.is_dir() or not child.name.startswith(prefix):
+                continue
+            member = child.name[len(prefix):]
+            if not member:
+                continue
+            entries.append((f"team-{team_name}/{member}", str(child)))
+        return entries
+
+    def _delete_leftover_team(self, team_name: str, *, discard: bool) -> AgentTeam:
+        path = self._leftover_team_path(team_name)
+        if path is None:
+            raise TeamError(f"team not found: {team_name}")
+        worktrees = get_worktree_manager(self.workspace)
+        entries = []
+        kept_paths: list[str] = []
+        for slug, wt_path in self._leftover_team_worktrees(team_name):
+            worktree = worktrees._load_existing(slug)
+            if worktree is None:
+                continue
+            entries.append((slug, worktree))
+            if has_worktree_changes(worktree.path, worktree.head_commit):
+                kept_paths.append(worktree.path)
+        if kept_paths and not discard:
+            raise TeamError(
+                "cannot delete leftover team while teammate worktrees still have changes. "
+                "Kept paths: "
+                + "; ".join(kept_paths)
+                + ". Set discard=true to discard them."
+            )
+        for slug, _worktree in entries:
+            try:
+                worktrees.remove(slug, discard_changes=True)
+            except WorktreeError as exc:
+                raise TeamError(str(exc)) from exc
+        shutil.rmtree(path)
+        return AgentTeam(name=team_name, config_path=str(path / "config.json"))
+
     def delete(self, team_name: str = "", *, discard: bool = False) -> AgentTeam:
+        requested = str(team_name or "").strip()
+        with self._lock:
+            active = self.active
+        if requested and (active is None or requested != active.name):
+            if self._leftover_team_path(requested) is not None:
+                return self._delete_leftover_team(requested, discard=discard)
+            if active is None:
+                raise TeamError(f"team not found: {requested}")
         with self._lock:
             team = self.active
             if team is None:
-                raise TeamError("no active team to delete")
+                leftovers = self.leftover_team_names()
+                hint = (
+                    " Leftover teams: " + ", ".join(leftovers) + ". Pass team_name to delete one."
+                    if leftovers
+                    else ""
+                )
+                raise TeamError("no active team to delete." + hint)
             requested = str(team_name or "").strip()
             if requested and requested != team.name:
                 raise TeamError(f"team_name does not match the active team: {team.name}")

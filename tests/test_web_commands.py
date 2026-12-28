@@ -505,7 +505,17 @@ def test_changes_list_counts_lines_and_hand_edit_updates_them(tmp_path, monkeypa
 
     listed = client.get(f"/api/sessions/{session_id}/changes")
     assert listed.status_code == 200
-    assert listed.json()["files"] == [{"path": "notes.md", "added": 2, "removed": 0}]
+    body = listed.json()
+    assert len(body["files"]) == 1
+    changed = body["files"][0]
+    assert changed["path"] == "notes.md"
+    assert changed["added"] == 2
+    assert changed["removed"] == 0
+    assert changed["action"] == "added"
+    assert "+one" in changed["diff"] and "+two" in changed["diff"]
+    assert [item["path"] for item in body["groups"]["added"]] == ["notes.md"]
+    assert body["groups"]["modified"] == []
+    assert body["groups"]["deleted"] == []
 
     opened = client.get(f"/api/sessions/{session_id}/file", params={"path": "notes.md"})
     assert opened.status_code == 200
@@ -518,7 +528,12 @@ def test_changes_list_counts_lines_and_hand_edit_updates_them(tmp_path, monkeypa
     assert saved.status_code == 200
     assert (tmp_path / "notes.md").read_text(encoding="utf-8") == "one"
     again = client.get(f"/api/sessions/{session_id}/changes")
-    assert again.json()["files"] == [{"path": "notes.md", "added": 1, "removed": 0}]
+    changed_again = again.json()["files"][0]
+    assert changed_again["path"] == "notes.md"
+    assert changed_again["added"] == 1
+    assert changed_again["removed"] == 0
+    assert changed_again["action"] == "added"
+    assert "+one" in changed_again["diff"]
 
     escaped = client.put(
         f"/api/sessions/{session_id}/file",
@@ -566,6 +581,74 @@ def test_web_worktree_agent_returns_cleanup_summary(tmp_path, monkeypatch: pytes
     joined = "\n".join(str(item.get("content") or "") for item in messages)
     assert "Worktree cleaned up." in text or "Worktree cleaned up." in joined
     assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "hello\n"
+
+
+def test_toolsearch_discovery_persists_across_turns_in_same_process(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from microcode.types import AgentStep
+
+    _block_network(monkeypatch)
+    app = create_app(str(tmp_path), mock=True)
+    client = _live_client(app)
+    session_id = _open_session(client)
+
+    class Probe:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def next(self, messages, on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+            self.calls += 1
+            if self.calls == 1:
+                return AgentStep(
+                    type="tool_calls",
+                    calls=[{"id": "1", "toolName": "ToolSearch", "input": {"query": "select:Agent"}}],
+                )
+            if self.calls == 2:
+                return AgentStep(type="assistant", content="ready")
+            if self.calls == 3:
+                return AgentStep(
+                    type="tool_calls",
+                    calls=[{"id": "2", "toolName": "Agent", "input": {"description": "probe"}}],
+                )
+            return AgentStep(type="assistant", content="probed")
+
+    model = Probe()
+    monkeypatch.setattr(turns, "_model_for", lambda *_args, **_kwargs: model)
+    first = _run_text(client, session_id, "discover Agent")
+    assert "ready" in _tokens(first)
+    assert "Agent" in app.state.discovered_tools
+
+    second = _run_text(client, session_id, "call Agent again")
+    results = [item["data"] for item in second if item["event"] == "tool_result"]
+    assert results
+    output = str(results[-1].get("output") or "")
+    assert "Unknown tool: Agent" not in output
+    assert "Agent error: prompt is required" in output
+
+
+def test_mode_endpoint_updates_session_permission_mode(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from microcode.session.store import SessionStore
+
+    _block_network(monkeypatch)
+    client = _live_client(create_app(str(tmp_path), mock=True))
+    session_id = _open_session(client)
+    assert client.get(f"/api/sessions/{session_id}").json()["permission_mode"] == "ask"
+
+    invalid = client.post(f"/api/sessions/{session_id}/mode", json={"mode": "plan"})
+    assert invalid.status_code == 400
+
+    changed = client.post(f"/api/sessions/{session_id}/mode", json={"mode": "yes"})
+    assert changed.status_code == 200
+    assert changed.json()["permission_mode"] == "yes"
+    assert "auto-approve" in changed.json()["message"]
+    assert SessionStore(tmp_path).load(session_id).permission_mode == "yes"
+
+    restored = client.post(f"/api/sessions/{session_id}/mode", json={"mode": "ask"})
+    assert restored.status_code == 200
+    assert restored.json()["permission_mode"] == "ask"
 
 
 def test_web_team_create_spawn_and_send_message(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:

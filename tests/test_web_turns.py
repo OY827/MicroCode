@@ -123,6 +123,85 @@ def test_web_turn_events_distinguish_user_thinking_text_tools_final_and_error(
     assert failed_events[-1]["data"].get("stop_reason") == "error"
 
 
+def test_session_status_lifecycle_idle_waiting_stopped_done_failed(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _block_network(monkeypatch)
+    from microcode.types import AgentStep
+
+    class Answer:
+        def next(self, messages, on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+            return AgentStep(type="assistant", content="hello")
+
+    class Boom:
+        def next(self, messages, on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+            raise RuntimeError("boom")
+
+    client = _client(tmp_path)
+    session_id = _open_session(client)
+    assert client.get(f"/api/sessions/{session_id}").json()["status"] == "Idle"
+
+    started = client.post(
+        f"/api/sessions/{session_id}/turns",
+        json={"text": "/write notes.md::hello"},
+    )
+    assert started.status_code == 202
+    turn_id = started.json()["turn_id"]
+    for _ in range(500):
+        current = client.get(f"/api/sessions/{session_id}").json()
+        if current["status"] == "Waiting":
+            break
+        time.sleep(0.01)
+    waiting = client.get(f"/api/sessions/{session_id}").json()
+    assert waiting["status"] == "Waiting"
+    assert waiting["latest_step"].startswith("Waiting")
+    assert waiting["started_at"]
+    assert waiting["active"] is True
+    listed = {item["id"]: item for item in client.get("/api/sessions").json()["sessions"]}
+    assert listed[session_id]["status"] == "Waiting"
+    assert listed[session_id]["duration"]
+
+    cancelled = client.post(f"/api/sessions/{session_id}/turns/{turn_id}/cancel")
+    assert cancelled.status_code == 200
+    with client.stream("GET", f"/api/sessions/{session_id}/turns/{turn_id}/events") as response:
+        events = _parse_sse("".join(response.iter_text()))
+    done = events[-1]["data"]
+    assert events[-1]["event"] == "done"
+    assert done["status"] == "Stopped"
+    assert done["reason"] == "Stopped by user"
+    assert not (tmp_path / "notes.md").exists()
+    stopped = client.get(f"/api/sessions/{session_id}").json()
+    assert stopped["status"] == "Stopped"
+    assert stopped["reason"] == "Stopped by user"
+    assert stopped["finished_at"]
+    assert stopped["active"] is False
+
+    monkeypatch.setattr(turns, "_model_for", lambda *_args, **_kwargs: Answer())
+    started = client.post(f"/api/sessions/{session_id}/turns", json={"text": "say hello"})
+    assert started.status_code == 202
+    turn_id = started.json()["turn_id"]
+    with client.stream("GET", f"/api/sessions/{session_id}/turns/{turn_id}/events") as response:
+        events = _parse_sse("".join(response.iter_text()))
+    assert events[-1]["data"]["status"] == "Done"
+    assert events[-1]["data"]["reason"] == "Completed"
+    finished = client.get(f"/api/sessions/{session_id}").json()
+    assert finished["status"] == "Done"
+    assert finished["duration"]
+    assert finished["finished_at"]
+
+    monkeypatch.setattr(turns, "_model_for", lambda *_args, **_kwargs: Boom())
+    started = client.post(f"/api/sessions/{session_id}/turns", json={"text": "fail please"})
+    assert started.status_code == 202
+    turn_id = started.json()["turn_id"]
+    with client.stream("GET", f"/api/sessions/{session_id}/turns/{turn_id}/events") as response:
+        events = _parse_sse("".join(response.iter_text()))
+    assert events[-1]["data"]["status"] == "Failed"
+    assert events[-1]["data"]["reason"] == "Ended with an error"
+    failed = client.get(f"/api/sessions/{session_id}").json()
+    assert failed["status"] == "Failed"
+    assert failed["reason"] == "Ended with an error"
+
+
 def test_mock_turn_emits_tool_then_done_and_saves_messages(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
     captured: dict = {}

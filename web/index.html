@@ -4,7 +4,18 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>MicroCode</title>
+    <script>
+      (function () {
+        try {
+          var saved = window.localStorage.getItem('microcode.lang')
+          var lang = saved === 'zh' || saved === 'en'
+            ? saved
+            : (String(navigator.language || '').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en')
+          document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en'
+        } catch (e) {}
+      })()
+    </script>
+    <title translate="no">MicroCode</title>
   </head>
   <body>
     <div id="root"></div>

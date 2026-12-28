@@ -173,6 +173,10 @@ def _tool_call(message: ChatMessage) -> dict[str, Any]:
     payload = message.get("input") or {}
     if not isinstance(payload, dict):
         payload = {}
+    if payload.get("_compacted"):
+        # Placeholder metadata is for storage/UI only. Never replay it as tool args,
+        # or the next model reply may imitate the marker instead of real arguments.
+        payload = {}
     return {
         "name": str(message.get("toolName", "")),
         "args": payload,

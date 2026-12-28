@@ -14,9 +14,10 @@ from fastapi.staticfiles import StaticFiles
 
 from microcode.app.readiness import build_readiness_report
 from microcode.memory.store import ProjectMemory
+from microcode.server import lineage
 from microcode.server.sessions import open_session, public_session
 from microcode.server.turns import iter_turn_events, start_turn, unknown_slash_command
-from microcode.session.checkpoint import changed_files
+from microcode.session.checkpoint import PROTECTED_NAMES, changed_files, group_changes
 from microcode.session.graph_store import delete_graph_thread
 from microcode.session.jobs import JobStore
 from microcode.session.permissions import PermissionStore
@@ -44,6 +45,27 @@ def _workspace_file(root: str, raw_path: str) -> Path | None:
     except (OSError, ValueError):
         return None
     return resolved
+
+
+def _protected_write(target: Path) -> bool:
+    """Refuse writes to secret files such as `.env`."""
+
+    return target.name in PROTECTED_NAMES
+
+
+def _worktree_write(root: str, target: Path) -> bool:
+    """Refuse writes into teammate worktrees through the main workspace routes."""
+
+    try:
+        relative = target.resolve().relative_to(Path(root).resolve())
+    except (OSError, ValueError):
+        return True
+    parts = relative.parts
+    return len(parts) >= 2 and parts[0] == ".microcode" and parts[1] == "worktrees"
+
+
+def _lineage_response(error: lineage.LineageError) -> JSONResponse:
+    return JSONResponse(status_code=error.status_code, content={"error": str(error)})
 
 
 def _tree_directory(root: str, raw_path: str) -> Path | JSONResponse:
@@ -144,6 +166,9 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
     app.state.memory = ProjectMemory(root, home=root)
     app.state.mcp = None
     app.state.mcp_status = _mcp_status(root)
+    # ToolSearch discoveries persist for the life of this server process, not
+    # just one turn, while still resetting on restart.
+    app.state.discovered_tools = set()
 
     @app.get("/api/health")
     def health() -> dict:
@@ -183,6 +208,10 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
         target = _workspace_file(root, path)
         if target is None:
             return JSONResponse(status_code=400, content={"error": f"Path escapes workspace: {path}"})
+        if _protected_write(target):
+            return JSONResponse(status_code=400, content={"error": f"Refusing to write protected file: {path}"})
+        if _worktree_write(root, target):
+            return JSONResponse(status_code=400, content={"error": f"Refusing to write worktree file: {path}"})
 
         def _write() -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -220,29 +249,36 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
         start_session_hooks(session)
         return public_session(session, include_messages=True)
 
+    def active_turn_for(session_id: str):
+        with app.state.turn_lock:
+            turn_id = app.state.active_turns.get(session_id)
+            return app.state.turns.get(turn_id) if turn_id else None
+
     @app.get("/api/sessions")
     def list_sessions() -> dict:
         store = SessionStore(root)
-        return {
-            "sessions": [
-                public_session(session, include_messages=False)
-                for session in store.list_sessions()
-            ]
-        }
+        summaries = []
+        for session in store.list_sessions():
+            turn = active_turn_for(session.id)
+            runtime = turn.public_status() if turn is not None else None
+            summaries.append(
+                public_session(session, include_messages=False, runtime=runtime)
+            )
+        return {"sessions": summaries}
 
     @app.get("/api/sessions/{session_id}", response_model=None)
     def read_session(session_id: str) -> dict | JSONResponse:
-        session = open_session(SessionStore(root), session_id)
+        store = SessionStore(root)
+        session = open_session(store, session_id)
         if session is None:
             return JSONResponse(
                 status_code=404,
                 content={"error": f"Session not found: {session_id}"},
             )
-        payload = public_session(session, include_messages=True)
         # A browser that reloaded mid-turn uses this to re-attach to the wait.
-        with app.state.turn_lock:
-            turn_id = app.state.active_turns.get(session.id)
-            turn = app.state.turns.get(turn_id) if turn_id else None
+        turn = active_turn_for(session.id)
+        runtime = turn.public_status() if turn is not None else None
+        payload = public_session(session, include_messages=True, runtime=runtime)
         if turn is not None:
             payload["active_turn"] = turn.public()
         return payload
@@ -274,6 +310,39 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
         store.save(session)
         body = public_session(session, include_messages=False)
         body["message"] = message
+        return body
+
+    @app.post("/api/sessions/{session_id}/mode", response_model=None)
+    def post_mode(session_id: str, payload: dict) -> dict | JSONResponse:
+        from microcode.session.permissions import (
+            PERMISSION_MODES,
+            format_permission_mode,
+            normalize_permission_mode,
+        )
+
+        mode = payload.get("mode") if isinstance(payload, dict) else None
+        if not isinstance(mode, str) or mode.strip().lower() not in PERMISSION_MODES:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "mode must be ask, yes, or read"},
+            )
+        store = SessionStore(root)
+        session = open_session(store, session_id)
+        if session is None:
+            return JSONResponse(
+                status_code=404,
+                content={"error": f"Session not found: {session_id}"},
+            )
+        with app.state.turn_lock:
+            if session_id in app.state.active_turns:
+                return JSONResponse(
+                    status_code=409,
+                    content={"error": f"Turn already running for {session_id}"},
+                )
+        session.permission_mode = normalize_permission_mode(mode)
+        store.save(session)
+        body = public_session(session, include_messages=False)
+        body["message"] = format_permission_mode(session.permission_mode)
         return body
 
     @app.delete("/api/sessions/{session_id}", response_model=None)
@@ -364,7 +433,7 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
             action = str(payload.get("decision", "")).strip().lower()
             if action == "edit" and not isinstance(payload.get("content"), str):
                 return JSONResponse(status_code=400, content={"error": "content is required"})
-            if action in {"y", "yes", "a", "always", "edit"}:
+            if action in {"y", "yes", "a", "always", "edit"} and pending.get("path"):
                 path = str(pending.get("path", ""))
                 try:
                     target = Path(path)
@@ -422,7 +491,8 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
                 status_code=404,
                 content={"error": f"Session not found: {session_id}"},
             )
-        return {"files": changed_files(session, root)}
+        files = changed_files(session, root)
+        return {"files": files, "groups": group_changes(files)}
 
     @app.get("/api/sessions/{session_id}/file", response_model=None)
     async def read_workspace_file(session_id: str, path: str) -> dict | JSONResponse:
@@ -453,6 +523,10 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
         target = _workspace_file(root, path)
         if target is None:
             return JSONResponse(status_code=400, content={"error": f"Path escapes workspace: {path}"})
+        if _protected_write(target):
+            return JSONResponse(status_code=400, content={"error": f"Refusing to write protected file: {path}"})
+        if _worktree_write(root, target):
+            return JSONResponse(status_code=400, content={"error": f"Refusing to write worktree file: {path}"})
 
         def _write() -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -460,6 +534,57 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
 
         await asyncio.to_thread(_write)
         return {"path": path, "saved": True}
+
+    @app.get("/api/sessions/{session_id}/agents", response_model=None)
+    def session_agents(session_id: str) -> dict | JSONResponse:
+        if open_session(SessionStore(root), session_id) is None:
+            return JSONResponse(status_code=404, content={"error": f"Session not found: {session_id}"})
+        return lineage.agents_payload(root, session_id)
+
+    @app.get("/api/sessions/{session_id}/agents/{task_id}", response_model=None)
+    def session_agent(session_id: str, task_id: str) -> dict | JSONResponse:
+        if open_session(SessionStore(root), session_id) is None:
+            return JSONResponse(status_code=404, content={"error": f"Session not found: {session_id}"})
+        detail = lineage.subagent_for_session(root, session_id, task_id)
+        if detail is None:
+            return JSONResponse(status_code=404, content={"error": f"Sub-agent not found: {task_id}"})
+        return detail
+
+    @app.get("/api/sessions/{session_id}/teams/{agent_id}/transcript", response_model=None)
+    def session_teammate_transcript(session_id: str, agent_id: str) -> dict | JSONResponse:
+        if open_session(SessionStore(root), session_id) is None:
+            return JSONResponse(status_code=404, content={"error": f"Session not found: {session_id}"})
+        try:
+            return lineage.teammate_transcript(root, session_id, agent_id)
+        except lineage.LineageError as error:
+            return _lineage_response(error)
+
+    @app.get("/api/sessions/{session_id}/teams/{agent_id}/worktree/files", response_model=None)
+    def session_teammate_files(session_id: str, agent_id: str, path: str = ".") -> dict | JSONResponse:
+        if open_session(SessionStore(root), session_id) is None:
+            return JSONResponse(status_code=404, content={"error": f"Session not found: {session_id}"})
+        try:
+            return lineage.list_worktree(root, session_id, agent_id, path)
+        except lineage.LineageError as error:
+            return _lineage_response(error)
+
+    @app.get("/api/sessions/{session_id}/teams/{agent_id}/worktree/file", response_model=None)
+    def session_teammate_file(session_id: str, agent_id: str, path: str = "") -> dict | JSONResponse:
+        if open_session(SessionStore(root), session_id) is None:
+            return JSONResponse(status_code=404, content={"error": f"Session not found: {session_id}"})
+        try:
+            return lineage.read_worktree_file(root, session_id, agent_id, path)
+        except lineage.LineageError as error:
+            return _lineage_response(error)
+
+    @app.get("/api/sessions/{session_id}/teams/{agent_id}/worktree/diff", response_model=None)
+    def session_teammate_diff(session_id: str, agent_id: str) -> dict | JSONResponse:
+        if open_session(SessionStore(root), session_id) is None:
+            return JSONResponse(status_code=404, content={"error": f"Session not found: {session_id}"})
+        try:
+            return lineage.worktree_diff(root, session_id, agent_id)
+        except lineage.LineageError as error:
+            return _lineage_response(error)
 
     dist = Path(__file__).resolve().parent.parent.parent / "web" / "dist"
     if dist.is_dir():

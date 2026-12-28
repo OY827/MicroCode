@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from microcode.server import turns
 from microcode.server.app import create_app
+from microcode.session.store import SessionStore
 from microcode.types import AgentStep
 
 
@@ -243,6 +244,13 @@ def test_cancel_rejects_pending_write_and_unlocks_session(tmp_path, monkeypatch:
     assert active["id"] == turn_id
     assert active["pending"]["name"] == "approval_required"
 
+    pending_payload = active["pending"]
+    assert pending_payload["kind"] == "write"
+    assert pending_payload["path"] == "notes.md"
+    assert pending_payload["action"] == "added"
+    assert "+first draft" in pending_payload["diff"]
+    assert pending_payload["reason"]
+
     cancelled = client.post(f"/api/sessions/{session_id}/turns/{turn_id}/cancel")
     assert cancelled.status_code == 200
 
@@ -252,6 +260,9 @@ def test_cancel_rejects_pending_write_and_unlocks_session(tmp_path, monkeypatch:
     assert names.index("cancelled") < names.index("done")
     result = events[names.index("tool_result")]["data"]
     assert result["is_error"] is True
+    assert events[-1]["data"]["status"] == "Stopped"
+    stopped = client.get(f"/api/sessions/{session_id}").json()
+    assert stopped["status"] == "Stopped"
     assert not (tmp_path / "notes.md").exists()
 
     # The lock is released: no active turn reported, a new turn starts.
@@ -388,3 +399,362 @@ def test_approve_escaping_path_returns_400_and_writes_nothing(tmp_path, monkeypa
     events = _finish_turn(client, session_id, turn_id)
     assert [item["event"] for item in events][-1] == "done"
     assert not (tmp_path.parent / "escape.txt").exists()
+
+class _ToolModel:
+    def __init__(self, tool_name: str, input_data: dict) -> None:
+        self.tool_name = tool_name
+        self.input_data = input_data
+        self.calls = 0
+
+    def next(self, messages, on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+        self.calls += 1
+        if self.calls == 1:
+            return AgentStep(
+                type="tool_calls",
+                calls=[
+                    {
+                        "id": "call-1",
+                        "toolName": self.tool_name,
+                        "input": self.input_data,
+                    }
+                ],
+            )
+        return AgentStep(type="assistant", content="done")
+
+
+def _run_with_decision(client, app, session_id: str, text: str, decision: str = "yes", **extra) -> list[dict]:
+    started = client.post(f"/api/sessions/{session_id}/turns", json={"text": text})
+    assert started.status_code == 202
+    turn_id = started.json()["turn_id"]
+    _wait_for_pending(app, turn_id)
+    payload = {"decision": decision}
+    payload.update(extra)
+    decided = client.post(
+        f"/api/sessions/{session_id}/turns/{turn_id}/decision",
+        json=payload,
+    )
+    assert decided.status_code == 200
+    return _finish_turn(client, session_id, turn_id)
+
+
+def test_write_approval_event_carries_diff_action_and_reason(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    (tmp_path / "notes.md").write_text("old line\n", encoding="utf-8")
+    monkeypatch.setattr(
+        turns,
+        "_model_for",
+        lambda *_args, **_kwargs: _ToolModel(
+            "write_file",
+            {"path": "notes.md", "content": "new line\n", "reason": "keep greeting accurate"},
+        ),
+    )
+    app = create_app(str(tmp_path), mock=True)
+    client = _live_client(app)
+    session_id = _open_session(client)
+
+    started = client.post(f"/api/sessions/{session_id}/turns", json={"text": "please refresh notes"})
+    assert started.status_code == 202
+    turn_id = started.json()["turn_id"]
+    _wait_for_pending(app, turn_id)
+    pending = app.state.turns[turn_id].pending
+    assert pending["kind"] == "write"
+    assert pending["path"] == "notes.md"
+    assert pending["action"] == "modified"
+    assert pending["reason"] == "keep greeting accurate"
+    assert "+new line" in pending["diff"] and "-old line" in pending["diff"]
+    assert pending["added"] == 1 and pending["removed"] == 1
+    assert pending["changes"][0]["path"] == "notes.md"
+    assert pending["changes"][0]["action"] == "modified"
+    assert (tmp_path / "notes.md").read_text(encoding="utf-8") == "old line\n"
+
+    decided = client.post(
+        f"/api/sessions/{session_id}/turns/{turn_id}/decision",
+        json={"decision": "no"},
+    )
+    assert decided.status_code == 200
+    events = _finish_turn(client, session_id, turn_id)
+    approval = next(item["data"] for item in events if item["event"] == "approval_required")
+    assert approval["path"] == "notes.md"
+    assert approval["summary"].startswith("Write notes.md?")
+    assert approval["diff"] == pending["diff"]
+    assert (tmp_path / "notes.md").read_text(encoding="utf-8") == "old line\n"
+
+
+def test_write_reason_falls_back_to_user_request_excerpt(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    monkeypatch.setattr(
+        turns,
+        "_model_for",
+        lambda *_args, **_kwargs: _ToolModel(
+            "write_file",
+            {"path": "fresh.md", "content": "hello\n"},
+        ),
+    )
+    app = create_app(str(tmp_path), mock=True)
+    client = _live_client(app)
+    session_id = _open_session(client)
+    request = "add a launch checklist so new users know the first steps"
+    started = client.post(f"/api/sessions/{session_id}/turns", json={"text": request})
+    assert started.status_code == 202
+    turn_id = started.json()["turn_id"]
+    _wait_for_pending(app, turn_id)
+    pending = app.state.turns[turn_id].pending
+    assert pending["reason"] == request
+    assert pending["action"] == "added"
+    assert "+hello" in pending["diff"]
+    decision = client.post(
+        f"/api/sessions/{session_id}/turns/{turn_id}/decision",
+        json={"decision": "no"},
+    )
+    assert decision.status_code == 200
+    _finish_turn(client, session_id, turn_id)
+    assert not (tmp_path / "fresh.md").exists()
+
+
+def test_edit_request_does_not_write_until_confirmed_and_writes_edited_text(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _block_network(monkeypatch)
+    monkeypatch.setattr(
+        turns,
+        "_model_for",
+        lambda *_args, **_kwargs: _ToolModel(
+            "write_file",
+            {"path": "notes.md", "content": "model draft\n", "reason": "fix the draft"},
+        ),
+    )
+    app = create_app(str(tmp_path), mock=True)
+    client = _live_client(app)
+    session_id = _open_session(client)
+    started = client.post(f"/api/sessions/{session_id}/turns", json={"text": "update notes"})
+    assert started.status_code == 202
+    turn_id = started.json()["turn_id"]
+    _wait_for_pending(app, turn_id)
+    assert not (tmp_path / "notes.md").exists()
+
+    decided = client.post(
+        f"/api/sessions/{session_id}/turns/{turn_id}/decision",
+        json={"decision": "edit", "content": "edited in the right pane\n"},
+    )
+    assert decided.status_code == 200
+    events = _finish_turn(client, session_id, turn_id)
+    approval = next(item["data"] for item in events if item["event"] == "approval_required")
+    assert approval["proposed"] == "model draft\n"
+    assert approval["diff"]
+    assert (tmp_path / "notes.md").read_text(encoding="utf-8") == "edited in the right pane\n"
+
+
+def test_batch_write_approval_lists_per_file_diff_and_no_keeps_files(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _block_network(monkeypatch)
+    (tmp_path / "source.txt").write_text("hello\n", encoding="utf-8")
+    monkeypatch.setattr(
+        turns,
+        "_model_for",
+        lambda *_args, **_kwargs: _ToolModel(
+            "batch_copy",
+            {"source": "source.txt", "destination": "copied.txt"},
+        ),
+    )
+    app = create_app(str(tmp_path), mock=True)
+    client = _live_client(app)
+    session_id = _open_session(client)
+    started = client.post(f"/api/sessions/{session_id}/turns", json={"text": "copy source to copied"})
+    assert started.status_code == 202
+    turn_id = started.json()["turn_id"]
+    _wait_for_pending(app, turn_id)
+    pending = app.state.turns[turn_id].pending
+    assert pending["kind"] == "write"
+    assert "proposed" not in pending
+    assert pending["reason"] == "copy source to copied"
+    change = pending["changes"][0]
+    assert change["path"] == "copied.txt"
+    assert change["action"] == "added"
+    assert "+hello" in change["diff"]
+    assert change["added"] == 1 and change["removed"] == 0
+
+    decided = client.post(
+        f"/api/sessions/{session_id}/turns/{turn_id}/decision",
+        json={"decision": "no"},
+    )
+    assert decided.status_code == 200
+    events = _finish_turn(client, session_id, turn_id)
+    result = next(item["data"] for item in events if item["event"] == "tool_result")
+    assert result["is_error"] is True
+    assert not (tmp_path / "copied.txt").exists()
+
+
+def test_yes_mode_whitelist_remembered_allow_and_hook_reject_skip_approval(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _block_network(monkeypatch)
+    app = create_app(str(tmp_path), mock=True)
+    client = _live_client(app)
+
+    # yes mode writes without asking
+    session_id = _open_session(client)
+    store = SessionStore(tmp_path)
+    session = store.load(session_id)
+    session.permission_mode = "yes"
+    store.save(session)
+    monkeypatch.setattr(
+        turns,
+        "_model_for",
+        lambda *_args, **_kwargs: _ToolModel("write_file", {"path": "yes-mode.md", "content": "ok\n"}),
+    )
+    started = client.post(f"/api/sessions/{session_id}/turns", json={"text": "write in yes mode"})
+    assert started.status_code == 202
+    events = _finish_turn(client, session_id, started.json()["turn_id"])
+    assert "approval_required" not in [item["event"] for item in events]
+    assert (tmp_path / "yes-mode.md").read_text(encoding="utf-8") == "ok\n"
+
+    # whitelisted command runs without asking
+    other_session = _open_session(client)
+    started = client.post(f"/api/sessions/{other_session}/turns", json={"text": "/cmd echo whitelisted"})
+    assert started.status_code == 202
+    events = _finish_turn(client, other_session, started.json()["turn_id"])
+    assert "approval_required" not in [item["event"] for item in events]
+    result = next(item["data"] for item in events if item["event"] == "tool_result")
+    assert result["is_error"] is False and "whitelisted" in result["output"]
+
+    # remembered allow skips the second prompt
+    remember_session = _open_session(client)
+    monkeypatch.setattr(
+        turns,
+        "_model_for",
+        lambda *_args, **_kwargs: _ToolModel("write_file", {"path": "remember.md", "content": "one\n"}),
+    )
+    first = _run_with_decision(client, app, remember_session, "write once", decision="always")
+    assert "approval_required" in [item["event"] for item in first]
+    monkeypatch.setattr(
+        turns,
+        "_model_for",
+        lambda *_args, **_kwargs: _ToolModel("write_file", {"path": "remember.md", "content": "two\n"}),
+    )
+    started = client.post(f"/api/sessions/{remember_session}/turns", json={"text": "write again"})
+    assert started.status_code == 202
+    second = _finish_turn(client, remember_session, started.json()["turn_id"])
+    assert "approval_required" not in [item["event"] for item in second]
+    assert (tmp_path / "remember.md").read_text(encoding="utf-8") == "two\n"
+
+    # hook rejection fails before any approval prompt
+    hooks_dir = tmp_path / ".microcode"
+    hooks_dir.mkdir(exist_ok=True)
+    (hooks_dir / "hooks.yaml").write_text(
+        "hooks:\n"
+        "  - id: no-vendor\n"
+        "    event: pre_tool_use\n"
+        "    if: 'tool == \"write_file\" && args.path ~= \"vendor/**\"'\n"
+        "    reject: true\n"
+        "    action:\n"
+        "      type: prompt\n"
+        "      message: vendor is frozen\n",
+        encoding="utf-8",
+    )
+    hook_app = create_app(str(tmp_path), mock=True)
+    hook_client = _live_client(hook_app)
+    hook_session = _open_session(hook_client)
+    monkeypatch.setattr(
+        turns,
+        "_model_for",
+        lambda *_args, **_kwargs: _ToolModel(
+            "write_file",
+            {"path": "vendor/new.py", "content": "print(1)\n"},
+        ),
+    )
+    started = hook_client.post(f"/api/sessions/{hook_session}/turns", json={"text": "write vendor"})
+    assert started.status_code == 202
+    events = _finish_turn(hook_client, hook_session, started.json()["turn_id"])
+    assert "approval_required" not in [item["event"] for item in events]
+    result = next(item["data"] for item in events if item["event"] == "tool_result")
+    assert result["is_error"] is True
+    assert "Hook" in result["output"]
+    assert not (tmp_path / "vendor" / "new.py").exists()
+
+
+def test_read_mode_and_deny_rules_never_prompt_web_write(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _block_network(monkeypatch)
+    app = create_app(str(tmp_path), mock=True)
+    client = _live_client(app)
+    session_id = _open_session(client)
+    store = SessionStore(tmp_path)
+    session = store.load(session_id)
+    session.permission_mode = "read"
+    store.save(session)
+    monkeypatch.setattr(
+        turns,
+        "_model_for",
+        lambda *_args, **_kwargs: _ToolModel("write_file", {"path": "read-only.md", "content": "no\n"}),
+    )
+    started = client.post(f"/api/sessions/{session_id}/turns", json={"text": "try writing in read mode"})
+    assert started.status_code == 202
+    events = _finish_turn(client, session_id, started.json()["turn_id"])
+    assert "approval_required" not in [item["event"] for item in events]
+    result = next(item["data"] for item in events if item["event"] == "tool_result")
+    assert result["is_error"] is True
+    assert "Read-only" in result["output"]
+    assert not (tmp_path / "read-only.md").exists()
+
+    (tmp_path / ".microcode").mkdir(exist_ok=True)
+    (tmp_path / ".microcode" / "permissions.yaml").write_text(
+        "rules:\n  - deny: write_file(denied.md)\n",
+        encoding="utf-8",
+    )
+    deny_app = create_app(str(tmp_path), mock=True)
+    deny_client = _live_client(deny_app)
+    deny_session = _open_session(deny_client)
+    monkeypatch.setattr(
+        turns,
+        "_model_for",
+        lambda *_args, **_kwargs: _ToolModel("write_file", {"path": "denied.md", "content": "no\n"}),
+    )
+    started = deny_client.post(f"/api/sessions/{deny_session}/turns", json={"text": "write denied file"})
+    assert started.status_code == 202
+    events = _finish_turn(deny_client, deny_session, started.json()["turn_id"])
+    assert "approval_required" not in [item["event"] for item in events]
+    result = next(item["data"] for item in events if item["event"] == "tool_result")
+    assert result["is_error"] is True
+    assert "Permission denied" in result["output"]
+    assert not (tmp_path / "denied.md").exists()
+
+
+def test_session_changes_group_added_modified_deleted_with_diffs(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _block_network(monkeypatch)
+    from microcode.app.shortcuts import parse_tool_shortcut
+
+    assert parse_tool_shortcut("/delete gone.txt") is not None
+    (tmp_path / "keep.txt").write_text("one\ntwo\n", encoding="utf-8")
+    (tmp_path / "gone.txt").write_text("bye\n", encoding="utf-8")
+    app = create_app(str(tmp_path), mock=True)
+    client = _live_client(app)
+    session_id = _open_session(client)
+
+    _run_with_decision(client, app, session_id, "/write added.md::fresh", decision="yes")
+    _run_with_decision(client, app, session_id, "/write keep.txt::one\nchanged", decision="yes")
+    _run_with_decision(client, app, session_id, "/delete gone.txt", decision="yes")
+
+    data = client.get(f"/api/sessions/{session_id}/changes").json()
+    assert [item["path"] for item in data["groups"]["added"]] == ["added.md"]
+    assert [item["path"] for item in data["groups"]["modified"]] == ["keep.txt"]
+    assert [item["path"] for item in data["groups"]["deleted"]] == ["gone.txt"]
+
+    modified = data["groups"]["modified"][0]
+    assert modified["action"] == "modified"
+    assert modified["added"] == 1 and modified["removed"] == 1
+    assert "-two" in modified["diff"] and "+changed" in modified["diff"]
+
+    deleted = data["groups"]["deleted"][0]
+    assert deleted["action"] == "deleted"
+    assert deleted["added"] == 0 and deleted["removed"] == 1
+    assert "-bye" in deleted["diff"]
+
+    added = data["groups"]["added"][0]
+    assert added["action"] == "added"
+    assert added["added"] == 1 and added["removed"] == 0
+    assert "+fresh" in added["diff"]
+    assert len(data["files"]) == 3

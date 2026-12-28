@@ -764,6 +764,10 @@ def run_user_turn(
         if on_assistant_message:
             on_assistant_message(reply)
     else:
+        if session is not None:
+            from microcode.agents.runtime import bind_turn
+
+            bind_turn(session_id=session.id)
         next_messages = run_agent_turn(
             model=model,
             tools=tools,
@@ -883,6 +887,10 @@ async def arun_user_turn(
         if on_assistant_message:
             on_assistant_message(reply)
     else:
+        if session is not None:
+            from microcode.agents.runtime import bind_turn
+
+            bind_turn(session_id=session.id)
         next_messages = await arun_agent_turn(
             model=model,
             tools=tools,

@@ -148,3 +148,62 @@ def test_adapter_anext_streams_text_deltas() -> None:
     assert deltas == ["Hello"]
     assert step.type == "assistant"
     assert step.content == "Hello"
+
+
+def test_adapter_rebuilds_chat_client_per_event_loop(monkeypatch) -> None:
+    from langchain_core.language_models.chat_models import BaseChatModel
+    from langchain_core.messages import AIMessageChunk
+    from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+    from pydantic import ConfigDict
+
+    from microcode.model.config import ModelConfig
+    from microcode.model.factory import create_model_adapter
+
+    bound: dict[int, tuple[asyncio.AbstractEventLoop, asyncio.Event]] = {}
+    built: list[object] = []
+
+    class LoopBoundChat(BaseChatModel):
+        model_config = ConfigDict(arbitrary_types_allowed=True)
+
+        @property
+        def _llm_type(self) -> str:
+            return "loop-bound"
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content="ok"))])
+
+        async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
+            loop = asyncio.get_running_loop()
+            entry = bound.get(id(self))
+            if entry is None:
+                event = asyncio.Event()
+                bound[id(self)] = (loop, event)
+                try:
+                    await asyncio.wait_for(event.wait(), 0.01)
+                except TimeoutError:
+                    pass
+            elif entry[0] is not loop:
+                await entry[1].wait()
+            yield ChatGenerationChunk(message=AIMessageChunk(content="ok"))
+
+    def fake_build(config, protocol):
+        chat = LoopBoundChat()
+        built.append(chat)
+        return chat
+
+    monkeypatch.setattr("microcode.model.factory._build_chat_model", fake_build)
+    adapter = create_model_adapter(
+        ModelConfig(api_key="sk-test", base_url="https://example.test/v1", model="test-model"),
+        ToolRegistry([]),
+        stream=True,
+    )
+    first = asyncio.run(
+        adapter.anext([{"role": "user", "content": "one"}], on_text_delta=lambda _chunk: None)
+    )
+    second = asyncio.run(
+        adapter.anext([{"role": "user", "content": "two"}], on_text_delta=lambda _chunk: None)
+    )
+    assert first.content == "ok"
+    assert second.content == "ok"
+    assert len(built) == 2
+    assert len({id(chat) for chat in built}) == 2

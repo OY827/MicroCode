@@ -709,7 +709,17 @@ def compile_turn_graph(
             )
             return _after_serial_call(state, call, result, rest)
         if tools.find(call["toolName"]) is None:
-            result = ToolResult(ok=False, output=f"Unknown tool: {call['toolName']}")
+            catalog = getattr(tools, "mcp_catalog", None)
+            if catalog is not None and catalog.is_hidden(call["toolName"]):
+                result = ToolResult(
+                    ok=False,
+                    output=(
+                        f"{call['toolName']} is not discovered. "
+                        f"Call ToolSearch with query 'select:{call['toolName']}' first."
+                    ),
+                )
+            else:
+                result = ToolResult(ok=False, output=f"Unknown tool: {call['toolName']}")
             _record_tool(
                 call,
                 result,

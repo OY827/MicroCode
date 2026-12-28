@@ -65,5 +65,10 @@ def test_workspace_file_roundtrip_does_not_need_a_session(tmp_path, monkeypatch:
     assert escaped.status_code == 400
     assert not (tmp_path.parent / "escape.txt").exists()
 
+    (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    blocked = client.put("/api/file", json={"path": ".env", "content": "SECRET=2\n"})
+    assert blocked.status_code == 400
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == "SECRET=1\n"
+
     missing = client.get("/api/file", params={"path": "missing.txt"})
     assert missing.status_code == 404

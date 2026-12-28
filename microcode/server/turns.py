@@ -9,6 +9,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 from microcode.app.main import SYSTEM_PROMPT
 from microcode.app.repl import apply_local_command, arun_user_turn, handle_local_command
@@ -16,14 +17,65 @@ from microcode.app.shortcuts import execute_tool_shortcut, parse_tool_shortcut
 from microcode.commands import unknown_slash_command as resolve_unknown_slash
 from microcode.model.mock import MockModelAdapter
 from microcode.model.usage import UsageLedger
+from microcode.review import approval_reason, pending_changes, write_change
 from microcode.session.store import Session, SessionStore
 from microcode.tools import create_default_tool_registry
+from microcode.turn_status import (
+    DONE,
+    FAILED,
+    STOPPED,
+    WAITING,
+    WORKING,
+    format_duration,
+    reason_label,
+    status_from_stop_reason,
+)
 from microcode.workspace.mcp import attach_mcp_tools
 
 SSE_TEXT_LIMIT = 32 * 1024
 # Finished turns stay this long so a disconnected client can still drain the
 # event log; then start_turn sweeps them out of app.state.turns.
 FINISHED_TURN_TTL = 300.0
+
+_STEP_KEYS = (
+    "command",
+    "path",
+    "source",
+    "destination",
+    "to",
+    "name",
+    "team_name",
+    "subagent_type",
+    "action",
+    "query",
+    "pattern",
+    "url",
+    "description",
+    "summary",
+    "target",
+    "file",
+)
+
+
+def _iso(wall: float) -> str:
+    return datetime.fromtimestamp(wall, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _step_summary(name: str, tool_input: object) -> str:
+    """One-line latest step: tool name plus the field that shows direction."""
+
+    if isinstance(tool_input, dict):
+        for key in _STEP_KEYS:
+            value = tool_input.get(key)
+            if value is None or isinstance(value, (dict, list, bool)):
+                continue
+            text = str(value).strip().replace("\n", " ")
+            if not text:
+                continue
+            if len(text) > 60:
+                text = text[:57] + "..."
+            return f"{name} · {text}"
+    return str(name)
 
 
 def clip_text(text: str, limit: int = SSE_TEXT_LIMIT) -> str:
@@ -65,11 +117,69 @@ class Turn:
     cancel_token: object = None
     loop: asyncio.AbstractEventLoop | None = None
     waiters: list[asyncio.Event] = field(default_factory=list)
+    started_wall: float = field(default_factory=time.time)
+    started_monotonic: float = field(default_factory=time.monotonic)
+    finished_wall: float | None = None
+    latest_step: str = "Thinking"
+    had_error: bool = False
+    cancel_requested: bool = False
+    final_status: str = ""
+    tool_starts: dict[str, list[float]] = field(default_factory=dict)
+    cwd: str = ""
+    user_request: str = ""
+    tool_name: str = ""
+    tool_input: dict = field(default_factory=dict)
 
     def emit(self, name: str, payload: dict) -> None:
         with self.lock:
             self.events.append((name, payload))
         self._notify()
+
+    def note_step(self, step: str) -> None:
+        self.latest_step = step
+
+    def record_tool_start(self, name: str, tool_input: object) -> None:
+        with self.lock:
+            self.tool_starts.setdefault(name, []).append(time.monotonic())
+        self.latest_step = _step_summary(name, tool_input)
+
+    def record_tool_result(self, name: str) -> int | None:
+        with self.lock:
+            starts = self.tool_starts.get(name) or []
+            if not starts:
+                return None
+            started = starts.pop(0)
+        return max(0, int((time.monotonic() - started) * 1000))
+
+    def status_word(self) -> str:
+        if self.final_status:
+            return self.final_status
+        if self.finished.is_set():
+            return status_from_stop_reason(self.stop_reason, error=self.had_error)
+        if self.cancel_requested:
+            return STOPPED
+        if self.pending is not None:
+            return WAITING
+        return WORKING
+
+    def duration_ms(self) -> int:
+        end = self.finished_at if self.finished_at is not None else time.monotonic()
+        return max(0, int((end - self.started_monotonic) * 1000))
+
+    def public_status(self) -> dict:
+        status = self.status_word()
+        finished = bool(self.final_status) or self.finished.is_set()
+        duration = self.duration_ms()
+        return {
+            "status": status,
+            "latest_step": self.latest_step,
+            "started_at": _iso(self.started_wall),
+            "finished_at": _iso(self.finished_wall) if self.finished_wall else "",
+            "duration_ms": duration,
+            "duration": format_duration(duration),
+            "reason": reason_label(self.stop_reason, error=self.had_error) if finished else "",
+            "active": not finished,
+        }
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self.loop = loop
@@ -109,7 +219,11 @@ class Turn:
             self.decision = "no"
             self.pending = {"name": name, **payload}
             self.decision_event.clear()
-        self.emit(name, payload)
+        if name == "approval_required":
+            self.latest_step = "Waiting for approval"
+        elif name == "ask_required":
+            self.latest_step = "Waiting for answer"
+        self.emit(name, {**payload, "status": WAITING, "latest_step": self.latest_step})
         self.decision_event.wait()
         return self.decision
 
@@ -122,27 +236,34 @@ class Turn:
             self.decision = decision
             self.pending = None
             self.decision_event.set()
+        if isinstance(decision, dict) and str(decision.get("decision", "")).lower() == "cancel":
             return True
+        if self.latest_step.startswith("Waiting for"):
+            self.latest_step = WORKING
+        return True
 
     def cancel(self) -> bool:
         """Cancel this turn while it is still running. False means it already ended."""
 
         if self.finished.is_set():
             return False
+        self.cancel_requested = True
+        self.latest_step = STOPPED
         token = self.cancel_token
         if token is not None:
             token.cancel()
         self.deliver({"decision": "cancel"})
         self.decision_event.set()
-        self.emit("cancelled", {"turn_id": self.id})
+        self.emit("cancelled", {"turn_id": self.id, "status": STOPPED})
         return True
 
     def public(self) -> dict:
         """State a reconnected browser needs to re-attach to this turn."""
 
+        status = self.public_status()
         with self.lock:
             pending = dict(self.pending) if self.pending is not None else None
-        return {"id": self.id, "pending": pending}
+        return {"id": self.id, "pending": pending, **status}
 
 
 def sweep_finished_turns(turns: dict, ttl: float = FINISHED_TURN_TTL) -> None:
@@ -167,6 +288,8 @@ def start_turn(app, session: Session, text: str) -> Turn | None:
 
     turn = Turn(id=uuid.uuid4().hex, session_id=session.id)
     turn.cancel_token = TurnCancel()
+    turn.cwd = str(app.state.cwd)
+    turn.user_request = str(text or "").strip()
     with app.state.turn_lock:
         sweep_finished_turns(app.state.turns)
         if session.id in app.state.active_turns:
@@ -198,13 +321,37 @@ def unknown_slash_command(text: str) -> str | None:
     return resolve_unknown_slash(text)
 
 
+def _seed_discovered_tools(app, tools) -> None:
+    """Re-apply process-local ToolSearch discoveries to a fresh per-turn registry."""
+
+    catalog = getattr(tools, "mcp_catalog", None)
+    if catalog is None:
+        return
+    discovered = getattr(app.state, "discovered_tools", None)
+    if discovered:
+        catalog.mark_discovered([str(name) for name in list(discovered)])
+
+
+def _remember_discovered_tools(app, tools) -> None:
+    catalog = getattr(tools, "mcp_catalog", None)
+    if catalog is None:
+        return
+    cache = getattr(app.state, "discovered_tools", None)
+    if not isinstance(cache, set):
+        cache = set()
+        app.state.discovered_tools = cache
+    cache.update(str(name) for name in catalog.discovered)
+
+
 async def _arun_turn(app, session: Session, text: str, turn: Turn) -> None:
     message_count = 0
+    tools = None
     try:
         tools = create_default_tool_registry(app.state.cwd)
         bundle = getattr(app.state, "mcp", None)
         if bundle is not None:
             attach_mcp_tools(tools, bundle)
+        _seed_discovered_tools(app, tools)
         app.state.permissions.bind_session(session, SessionStore(app.state.cwd))
         from microcode.hooks.runtime import start_session_hooks
 
@@ -222,18 +369,43 @@ async def _arun_turn(app, session: Session, text: str, turn: Turn) -> None:
                 expand_prompt=turn.expand_prompt,
             )
     except Exception as error:  # noqa: BLE001
+        turn.had_error = True
+        if not turn.stop_reason:
+            turn.stop_reason = "error"
         turn.emit("error", {"error": type(error).__name__})
     except BaseException as error:
         from microcode.agent.cancel import TurnCancelled
 
         if not isinstance(error, TurnCancelled):
             raise
+        turn.cancel_requested = True
         turn.stop_reason = "cancelled"
     finally:
+        if tools is not None:
+            _remember_discovered_tools(app, tools)
+        turn.finished_at = time.monotonic()
+        turn.finished_wall = time.time()
+        if turn.cancel_requested and not turn.had_error:
+            turn.stop_reason = "cancelled"
+        final_status = status_from_stop_reason(turn.stop_reason, error=turn.had_error)
+        turn.final_status = final_status
+        duration_ms = turn.duration_ms()
+        finished_at = _iso(turn.finished_wall)
+        reason = reason_label(turn.stop_reason, error=turn.had_error)
+        if not turn.latest_step or turn.latest_step in {"Thinking", WORKING, WAITING, STOPPED}:
+            turn.latest_step = final_status
+        _persist_turn_outcome(
+            app.state.cwd,
+            turn,
+            session,
+            final_status,
+            duration_ms,
+            finished_at,
+            reason,
+        )
         with app.state.turn_lock:
             if app.state.active_turns.get(session.id) == turn.id:
                 del app.state.active_turns[session.id]
-        turn.finished_at = time.monotonic()
         turn.emit(
             "done",
             {
@@ -243,10 +415,63 @@ async def _arun_turn(app, session: Session, text: str, turn: Turn) -> None:
                 "keep_events": turn.keep_events,
                 "stop_reason": turn.stop_reason,
                 "session_id": turn.next_session_id or session.id,
+                "status": final_status,
+                "duration_ms": duration_ms,
+                "duration": format_duration(duration_ms),
+                "reason": reason,
+                "started_at": _iso(turn.started_wall),
+                "finished_at": finished_at,
+                "latest_step": turn.latest_step,
             },
         )
         turn.finished.set()
         turn._notify()
+
+
+def _persist_turn_outcome(
+    cwd: str,
+    turn: Turn,
+    session: Session,
+    status: str,
+    duration_ms: int,
+    finished_at: str,
+    reason: str,
+) -> None:
+    """Store the finished turn summary on the session file for later listings."""
+
+    target_id = turn.next_session_id or session.id
+    store = SessionStore(cwd)
+    try:
+        stored = store.load(target_id)
+    except (OSError, ValueError, KeyError, FileNotFoundError):
+        if target_id != session.id:
+            return
+        stored = session
+    stored.last_status = status
+    stored.last_step = turn.latest_step
+    stored.last_started_at = _iso(turn.started_wall)
+    stored.last_finished_at = finished_at
+    stored.last_duration_ms = max(0, int(duration_ms))
+    stored.last_reason = reason
+    try:
+        store.save(stored)
+    except OSError:
+        return
+
+
+def _tool_start(turn: Turn, name: str, tool_input: object) -> None:
+    turn.tool_name = str(name or "")
+    turn.tool_input = dict(tool_input) if isinstance(tool_input, dict) else {}
+    turn.record_tool_start(name, tool_input)
+    turn.emit(
+        "tool_start",
+        {
+            "name": name,
+            "input": tool_input,
+            "step": turn.latest_step,
+            "started_at": _iso(time.time()),
+        },
+    )
 
 
 async def _arun_model_turn(
@@ -261,10 +486,7 @@ async def _arun_model_turn(
         user_text=text,
         cwd=app.state.cwd,
         expand_prompt=expand_prompt,
-        on_tool_start=lambda name, tool_input: turn.emit(
-            "tool_start",
-            {"name": name, "input": tool_input},
-        ),
+        on_tool_start=lambda name, tool_input: _tool_start(turn, name, tool_input),
         on_tool_result=lambda name, output, is_error: _tool_result(
             turn,
             name,
@@ -280,7 +502,7 @@ async def _arun_model_turn(
         on_approve=lambda summary: _approve_answer(
             turn.wait_for_decision(
                 "approval_required",
-                {"summary": clip_text(str(summary))},
+                _approval_payload(turn, summary),
             )
         ),
         on_revise_write=lambda path, proposed, preview: _revise(
@@ -357,11 +579,13 @@ def _run_local(app, session: Session, text: str, turn: Turn, tools) -> int | Non
     shortcut = parse_tool_shortcut(stripped)
     if isinstance(shortcut, str):
         turn.reload_messages = False
+        turn.had_error = True
+        turn.stop_reason = "error"
         turn.emit("error", {"error": shortcut})
         return len(session.messages)
     if shortcut is not None:
         turn.reload_messages = False
-        turn.emit("tool_start", {"name": shortcut.tool_name, "input": shortcut.input_data})
+        _tool_start(turn, shortcut.tool_name, shortcut.input_data)
         try:
             result = execute_tool_shortcut(
                 shortcut,
@@ -370,7 +594,7 @@ def _run_local(app, session: Session, text: str, turn: Turn, tools) -> int | Non
                 on_approve=lambda summary: _approve_answer(
                     turn.wait_for_decision(
                         "approval_required",
-                        {"summary": clip_text(str(summary))},
+                        _approval_payload(turn, summary),
                     )
                 ),
                 on_revise_write=lambda path, proposed, preview: _revise(
@@ -395,6 +619,7 @@ def _run_local(app, session: Session, text: str, turn: Turn, tools) -> int | Non
 
             if not isinstance(error, TurnCancelled):
                 raise
+            turn.cancel_requested = True
             turn.stop_reason = "cancelled"
             _tool_result(turn, shortcut.tool_name, INTERRUPTED_MESSAGE, True)
             return len(session.messages)
@@ -438,16 +663,24 @@ def _emit_agent_event(turn: Turn, event: dict) -> None:
         turn.emit("final", {"text": clip_text(str(event.get("text") or ""))})
         return
     if kind == "error":
+        turn.had_error = True
+        if not turn.stop_reason:
+            turn.latest_step = FAILED
         turn.emit("error", {"error": clip_text(str(event.get("text") or event.get("detail") or "error"))})
         return
     if kind == "stop":
-        turn.stop_reason = str(event.get("reason") or "")
+        reason = str(event.get("reason") or "")
+        turn.stop_reason = reason
+        if reason in {"cancelled", "canceled", "interrupted"}:
+            turn.cancel_requested = True
+            turn.latest_step = STOPPED
         return
     if kind == "hook" and event.get("text"):
         turn.emit("hook", {"text": clip_text(str(event.get("text") or ""))})
 
 
 def _tool_result(turn: Turn, name: str, output: str, is_error: bool) -> None:
+    duration_ms = turn.record_tool_result(name)
     if is_error and "Path escapes workspace" in output:
         turn.path_error = output.splitlines()[0] if output else "Path escapes workspace"
     turn.emit(
@@ -456,6 +689,7 @@ def _tool_result(turn: Turn, name: str, output: str, is_error: bool) -> None:
             "name": name,
             "output": clip_text(output),
             "is_error": is_error,
+            "duration_ms": duration_ms,
         },
     )
 
@@ -488,18 +722,42 @@ def _approve_answer(decision: object) -> object:
     return decision
 
 
+def _approval_payload(turn: Turn, summary: object) -> dict:
+    payload: dict = {
+        "summary": clip_text(str(summary)),
+        "tool": turn.tool_name,
+    }
+    reason = approval_reason(turn.tool_input, turn.user_request)
+    if reason:
+        payload["reason"] = reason
+    changes = pending_changes(turn.tool_name, turn.tool_input, turn.cwd)
+    if changes:
+        payload["kind"] = "write"
+        payload["changes"] = changes
+    return payload
+
+
 def _revise(turn: Turn, path: str, proposed: str, preview: str):
     from microcode.tools.registry import WriteDecision
 
-    decision = turn.wait_for_decision(
-        "approval_required",
-        {
-            "kind": "write",
-            "path": path,
-            "proposed": clip_text(proposed),
-            "summary": clip_text(f"Write {path}?\n{preview}"),
-        },
-    )
+    change = write_change(turn.cwd, path, proposed, preview)
+    change = {**change, "diff": clip_text(str(change.get("diff") or ""))}
+    payload: dict = {
+        "kind": "write",
+        "path": path,
+        "proposed": clip_text(proposed),
+        "summary": clip_text(f"Write {path}?\n{preview}"),
+        "action": change.get("action", "modified"),
+        "diff": change.get("diff", ""),
+        "added": change.get("added", 0),
+        "removed": change.get("removed", 0),
+        "changes": [change],
+        "tool": turn.tool_name,
+    }
+    reason = approval_reason(turn.tool_input, turn.user_request)
+    if reason:
+        payload["reason"] = reason
+    decision = turn.wait_for_decision("approval_required", payload)
     if not isinstance(decision, dict):
         return WriteDecision(allow=False)
     action = str(decision.get("decision", "")).strip().lower()

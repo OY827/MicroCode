@@ -1,7 +1,7 @@
 from microcode.model.mock import MockModelAdapter
 from microcode.app.repl import apply_local_command
 from microcode.tools.registry import ToolRegistry
-from microcode.tui.app import _run_turn, should_use_tui, submit_line, transcript_from_messages
+from microcode.tui.app import _bind_prompts, _run_turn, should_use_tui, submit_line, transcript_from_messages
 from microcode.tui.chrome import render_banner, render_permission_prompt
 from microcode.tui.commands import matching_slash_commands
 from microcode.tui.input_parser import KeyEvent, TextEvent, parse_input_chunk
@@ -88,6 +88,62 @@ def test_render_permission_prompt_lists_choices() -> None:
     assert "[s] session" in rendered
 
 
+def test_tui_approval_summary_has_path_counts_reason_and_full_diff_without_delay() -> None:
+    import threading
+    import time
+
+    preview = "--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-old\n+hello"
+    state = ScreenState(
+        last_user_request="tighten the greeting",
+        active_tool_name="write_file",
+        active_tool_input={"reason": "keep greeting accurate"},
+    )
+    _on_approve, _on_ask, on_revise = _bind_prompts(state, lambda: None, cwd=".")
+    result: dict = {}
+    worker = threading.Thread(
+        target=lambda: result.setdefault("decision", on_revise("notes.md", "hello\n", preview))
+    )
+    worker.start()
+    for _ in range(500):
+        if state.pending is not None:
+            break
+        time.sleep(0.01)
+    assert state.pending is not None
+    first_line = state.pending.summary.splitlines()[0]
+    assert first_line.startswith("Write notes.md? +1 -1")
+    assert "keep greeting accurate" in first_line
+    assert "-old" in state.pending.summary and "+hello" in state.pending.summary
+    rendered = render_permission_prompt(state.pending, width=80)
+    assert "notes.md" in rendered and "keep greeting accurate" in rendered
+    state.resolve_approval("yes")
+    worker.join(2)
+    assert not worker.is_alive()
+    assert result["decision"].allow is True
+
+    fallback = ScreenState(
+        last_user_request="please update the greeting",
+        active_tool_name="write_file",
+        active_tool_input={},
+    )
+    _on_approve, _on_ask, fallback_revise = _bind_prompts(fallback, lambda: None, cwd=".")
+    fallback_result: dict = {}
+    worker = threading.Thread(
+        target=lambda: fallback_result.setdefault(
+            "decision", fallback_revise("notes.md", "hello\n", preview)
+        )
+    )
+    worker.start()
+    for _ in range(500):
+        if fallback.pending is not None:
+            break
+        time.sleep(0.01)
+    assert fallback.pending is not None
+    assert "please update the greeting" in fallback.pending.summary.splitlines()[0]
+    fallback.resolve_approval("no")
+    worker.join(2)
+    assert fallback_result["decision"].allow is False
+
+
 def test_matching_slash_commands_filters_prefix() -> None:
     names = [command.name for command in matching_slash_commands("/he")]
     assert "/help" in names
@@ -160,6 +216,26 @@ def test_handle_event_ctrl_c_cancels_busy_turn() -> None:
         is False
     )
     assert cancelled == ["cancel"]
+
+
+def test_tui_tool_status_words_and_footer_use_unified_vocabulary() -> None:
+    from microcode.tui.chrome import render_footer
+
+    for status, word in (
+        ("running", "Running"),
+        ("success", "Done"),
+        ("error", "Failed"),
+        ("stopped", "Stopped"),
+        ("waiting", "Waiting"),
+    ):
+        rendered = render_transcript(
+            [TranscriptEntry(id=1, kind="tool", body="out", tool_name="Bash", status=status)],
+            width=80,
+            height=4,
+        )
+        assert word in rendered
+    assert "Working" in render_footer("Working", width=80)
+    assert "Stopped" in render_footer("Stopped", width=80)
 
 
 def test_should_use_tui_skips_once_and_pipes(monkeypatch) -> None:

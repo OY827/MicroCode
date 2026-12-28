@@ -5,7 +5,7 @@ from typing import Literal
 
 
 EntryKind = Literal["user", "assistant", "progress", "tool"]
-EntryStatus = Literal["running", "success", "error"]
+EntryStatus = Literal["running", "success", "error", "stopped", "waiting"]
 
 
 @dataclass(slots=True)

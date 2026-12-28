@@ -159,6 +159,19 @@ def test_cli_sync_entry_emits_command_output_before_summary(tmp_path: Path) -> N
     assert messages[-1]["content"] == "done"
 
 
+def test_cli_stop_event_uses_unified_status_words(capsys) -> None:
+    from microcode.app.main import _print_event
+
+    _print_event({"type": "stop", "reason": "cancelled"})
+    err = capsys.readouterr().err
+    assert "[stop] Stopped" in err
+    assert "cancelled" not in err
+    _print_event({"type": "stop", "reason": "error"})
+    assert "[stop] Failed" in capsys.readouterr().err
+    _print_event({"type": "stop", "reason": "no_tool_calls"})
+    assert "[stop] Done" in capsys.readouterr().err
+
+
 def test_run_user_turn_appends_and_keeps_history() -> None:
     model = ScriptedModel(
         [

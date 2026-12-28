@@ -468,7 +468,13 @@ def _launch(
     model = _select_model(context, model_name, child_tools)
     manager = get_task_manager(_control_cwd(context))
     child_cancel = TurnCancel()
-    task = manager.create(name=name, agent_type=agent_type, background=background, cancel=child_cancel)
+    task = manager.create(
+        name=name,
+        agent_type=agent_type,
+        background=background,
+        cancel=child_cancel,
+        session_id=str(turn.get("session_id") or ""),
+    )
     result_box: dict[str, Any] = {}
 
     def worker() -> None:

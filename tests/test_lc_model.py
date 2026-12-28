@@ -111,6 +111,35 @@ def test_adapter_streams_text_deltas() -> None:
     assert step.content == "Hello"
 
 
+def test_adapter_uses_last_stream_usage_instead_of_summing_chunks() -> None:
+    class CumulativeUsageChat(ScriptedChatModel):
+        def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+            for index, (text, out) in enumerate([("Hel", 1), ("lo", 2), ("!", 3)], start=1):
+                yield ChatGenerationChunk(
+                    message=AIMessageChunk(
+                        content=text,
+                        usage_metadata={
+                            "input_tokens": 35,
+                            "output_tokens": out,
+                            "total_tokens": 35 + out,
+                        },
+                    )
+                )
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content="Hello!"))])
+
+    chat = CumulativeUsageChat()
+    adapter = LangChainModelAdapter(chat, ToolRegistry([]), stream=True)
+    deltas: list[str] = []
+    step = adapter.next([{"role": "user", "content": "hi"}], on_text_delta=deltas.append)
+    assert deltas == ["Hel", "lo", "!"]
+    assert step.content == "Hello!"
+    assert step.usage is not None
+    assert step.usage.input_tokens == 35
+    assert step.usage.output_tokens == 3
+
+
 def test_adapter_streams_thinking_and_keeps_replay_blocks() -> None:
     thinking = [{"type": "thinking", "thinking": "plan", "signature": "sig"}]
 

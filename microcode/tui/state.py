@@ -48,6 +48,9 @@ class ScreenState:
     selected_slash_index: int = 0
     status: str | None = None
     active_tool: str | None = None
+    active_tool_name: str = ""
+    active_tool_input: dict | None = None
+    last_user_request: str = ""
     history: list[str] = field(default_factory=list)
     history_index: int = 0
     history_draft: str = ""

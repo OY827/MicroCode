@@ -24,6 +24,7 @@ from microcode.session.jobs import JobStore
 from microcode.tools import create_default_tool_registry
 from microcode.tui import TuiContext, run_tui, should_use_tui
 from microcode.model.usage import UsageLedger
+from microcode.turn_status import status_from_stop_reason
 
 SYSTEM_PROMPT = (
     "You are MicroCode, a local coding agent working in a real repository. "
@@ -36,7 +37,7 @@ SYSTEM_PROMPT = (
     "Use git for status, diff, log, add, and commit. "
     "Use test_runner to discover and run pytest/unittest after edits. "
     "Use code_review for a static pass on unused imports, empty excepts, and long functions. "
-    "Use Bash for other scripts or git verbs such as push. Pipes, &&, and redirection are allowed through the system shell. "
+    "Use Bash for other scripts or git verbs such as push. Bash runs commands through the platform shell: /bin/sh on POSIX and cmd.exe on Windows. Pipes, &&, and redirection are allowed. On Windows use cmd.exe syntax such as dir, type, copy, and del instead of ls, cat, cp, and rm, or call powershell -NoProfile -Command for PowerShell syntax. "
     "For long-running commands, set background=true and later collect output with await_job. "
     "If local skills are listed below, use load_skill to load the matching SKILL.md before following it. "
     "For tasks with more than two steps, use todo_write to keep a short checklist and update it as you go. "
@@ -75,7 +76,9 @@ def _print_event(event: dict) -> None:
     elif kind == "tool_output" and event.get("text"):
         print(event["text"], end="", file=sys.stderr, flush=True)
     elif kind == "stop" and event.get("reason"):
-        print(f"[stop] {event['reason']}", file=sys.stderr)
+        reason = str(event["reason"])
+        word = status_from_stop_reason(reason, error=reason in {"error", "api_error"})
+        print(f"[stop] {word}", file=sys.stderr)
     elif kind == "hook" and event.get("text"):
         print(event["text"], file=sys.stderr)
 

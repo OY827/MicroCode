@@ -42,6 +42,12 @@ class Session:
     plan: dict = field(default_factory=dict)
     activated_skills: dict[str, str] = field(default_factory=dict)
     once_hooks: list[str] = field(default_factory=list)
+    last_status: str = ""
+    last_step: str = ""
+    last_started_at: str = ""
+    last_finished_at: str = ""
+    last_duration_ms: int = 0
+    last_reason: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -62,6 +68,12 @@ class Session:
             "plan": dict(self.plan),
             "activated_skills": dict(self.activated_skills),
             "once_hooks": list(self.once_hooks),
+            "last_status": self.last_status,
+            "last_step": self.last_step,
+            "last_started_at": self.last_started_at,
+            "last_finished_at": self.last_finished_at,
+            "last_duration_ms": self.last_duration_ms,
+            "last_reason": self.last_reason,
         }
 
     @classmethod
@@ -103,6 +115,12 @@ class Session:
             once_hooks=[str(item) for item in raw_once if str(item).strip()]
             if isinstance(raw_once, list)
             else [],
+            last_status=str(data.get("last_status") or ""),
+            last_step=str(data.get("last_step") or ""),
+            last_started_at=str(data.get("last_started_at") or ""),
+            last_finished_at=str(data.get("last_finished_at") or ""),
+            last_duration_ms=int(data.get("last_duration_ms") or 0),
+            last_reason=str(data.get("last_reason") or ""),
         )
 
 
