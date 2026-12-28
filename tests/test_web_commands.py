@@ -153,10 +153,10 @@ def test_status_readiness_compact_run_without_model(tmp_path, monkeypatch: pytes
     assert compact[-1]["data"]["keep_events"] is True
 
     # Pure local commands do not touch the saved history.
-    stored = json.loads(
-        (tmp_path / ".microcode" / "sessions" / f"{session_id}.json").read_text(encoding="utf-8")
-    )
-    assert stored["messages"] == []
+    from microcode.session.store import SessionStore
+
+    stored = SessionStore(tmp_path).load(session_id)
+    assert stored.messages == []
 
 
 def test_web_hooks_command_lists_same_ids_as_cli(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -238,10 +238,10 @@ def test_web_session_start_prompt_enters_model_system(
     system = str(captured[0][0].get("content") or "")
     assert "<hook-notification>" in system
     assert "hello from hook" in system
-    stored = json.loads(
-        (tmp_path / ".microcode" / "sessions" / f"{session_id}.json").read_text(encoding="utf-8")
-    )
-    assert all("hello from hook" not in str(item.get("content") or "") for item in stored["messages"])
+    from microcode.session.store import SessionStore
+
+    stored = SessionStore(tmp_path).load(session_id)
+    assert all("hello from hook" not in str(item.get("content") or "") for item in stored.messages)
 
 
 def test_unknown_slash_returns_400_with_command_name(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -302,11 +302,13 @@ def test_shortcut_cmd_runs_bash_chain(tmp_path, monkeypatch: pytest.MonkeyPatch)
 def test_compact_keep_events_when_history_changes(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
     _forbid_model(monkeypatch)
+    from microcode.session.store import SessionStore
+
     client = _live_client(create_app(str(tmp_path), mock=True))
     session_id = _open_session(client)
-    path = tmp_path / ".microcode" / "sessions" / f"{session_id}.json"
-    data = json.loads(path.read_text(encoding="utf-8"))
-    data["messages"] = [
+    store = SessionStore(tmp_path)
+    session = store.load(session_id)
+    session.messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "hi"},
         {
@@ -324,7 +326,7 @@ def test_compact_keep_events_when_history_changes(tmp_path, monkeypatch: pytest.
         },
         {"role": "assistant", "content": "done"},
     ]
-    path.write_text(json.dumps(data), encoding="utf-8")
+    store.save(session)
 
     events = _run_text(client, session_id, "/compact")
     done = events[-1]["data"]
@@ -336,12 +338,14 @@ def test_compact_keep_events_when_history_changes(tmp_path, monkeypatch: pytest.
 def test_web_compact_spills_oversized_tool_result(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
     _forbid_model(monkeypatch)
+    from microcode.session.store import SessionStore
+
     client = _live_client(create_app(str(tmp_path), mock=True))
     session_id = _open_session(client)
-    path = tmp_path / ".microcode" / "sessions" / f"{session_id}.json"
-    data = json.loads(path.read_text(encoding="utf-8"))
+    store = SessionStore(tmp_path)
+    session = store.load(session_id)
     blob = "HEAD" + ("z" * 50_010) + "TAIL"
-    data["messages"] = [
+    session.messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "read"},
         {
@@ -360,15 +364,15 @@ def test_web_compact_spills_oversized_tool_result(tmp_path, monkeypatch: pytest.
         {"role": "assistant", "content": "done"},
         {"role": "user", "content": "next"},
     ]
-    path.write_text(json.dumps(data), encoding="utf-8")
+    store.save(session)
 
     events = _run_text(client, session_id, "/compact")
     assert events[-1]["event"] == "done"
     assert _tokens(events)
-    stored = json.loads(path.read_text(encoding="utf-8"))
-    stub = str(stored["messages"][3]["content"])
+    stored = store.load(session_id)
+    stub = str(stored.messages[3]["content"])
     assert stub.startswith("[compacted]")
-    assert (tmp_path / ".microcode" / "tool-results" / "spill-web.txt").is_file()
+    assert (tmp_path / ".microcode" / "sessions" / session_id / "tool-results" / "spill-web.txt").is_file()
     shown = client.get(f"/api/sessions/{session_id}")
     assert shown.status_code == 200
     body = shown.json()

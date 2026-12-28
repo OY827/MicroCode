@@ -1,5 +1,6 @@
 import json
 import socket
+import sqlite3
 import time
 import urllib.request
 
@@ -64,10 +65,10 @@ def test_saved_local_result_reloads_with_the_same_roles(tmp_path, monkeypatch: p
     loaded = client.get(f"/api/sessions/{session_id}")
     assert loaded.status_code == 200
     body = loaded.json()
-    stored = json.loads((tmp_path / ".microcode" / "sessions" / f"{session_id}.json").read_text(encoding="utf-8"))
-    assert body["message_count"] == len(stored["messages"])
-    assert body["roles"] == [message["role"] for message in stored["messages"]]
-    assert body["messages"] == stored["messages"]
+    stored = SessionStore(tmp_path).load(session_id)
+    assert body["message_count"] == len(stored.messages)
+    assert body["roles"] == [message["role"] for message in stored.messages]
+    assert body["messages"] == stored.messages
     assert calls == []
 
 
@@ -86,7 +87,7 @@ def test_delete_session_drops_it_from_the_list(tmp_path, monkeypatch: pytest.Mon
     assert first in listed
     missing = client.get(f"/api/sessions/{second}")
     assert missing.status_code == 404
-    assert not (tmp_path / ".microcode" / "sessions" / f"{second}.json").exists()
+    assert not SessionStore(tmp_path).exists(second)
     assert SessionStore(tmp_path).latest_id() == first
 
 
@@ -122,6 +123,44 @@ def test_delete_refuses_while_a_turn_is_running(tmp_path, monkeypatch: pytest.Mo
     assert client.get(f"/api/sessions/{session_id}").status_code == 200
 
     client.post(f"/api/sessions/{session_id}/turns/{turn_id}/cancel")
+
+
+def test_web_first_turn_stores_plain_transcript_without_compact_marker(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _block_network(monkeypatch)
+    client = _live_client(create_app(str(tmp_path), mock=True))
+    session_id = client.post("/api/sessions").json()["id"]
+    started = client.post(f"/api/sessions/{session_id}/turns", json={"text": "hello"})
+    assert started.status_code == 202
+    turn_id = started.json()["turn_id"]
+    with client.stream("GET", f"/api/sessions/{session_id}/turns/{turn_id}/events") as response:
+        body = "".join(response.iter_text())
+    assert "event: done" in body
+
+    store = SessionStore(tmp_path)
+    loaded = store.load(session_id)
+    assert loaded.messages[0].get("role") == "system"
+    assert any(message.get("role") == "user" for message in loaded.messages)
+    assert any(message.get("role") == "assistant" for message in loaded.messages)
+    conn = sqlite3.connect(store.db_path)
+    try:
+        rows = conn.execute(
+            "SELECT type, role FROM messages WHERE session_id = ? ORDER BY id", (session_id,)
+        ).fetchall()
+    finally:
+        conn.close()
+    types = [row[0] for row in rows]
+    roles = [row[1] for row in rows]
+    assert "compact" not in types
+    assert roles.count("user") == 1
+    assert roles.count("system") == 1
+    assert roles[0] == "system"
+
+    before = loaded.messages
+    reloaded = client.get(f"/api/sessions/{session_id}")
+    assert reloaded.status_code == 200
+    assert store.load(session_id).messages == before
 
 
 def test_delete_session_drops_its_graph_thread(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:

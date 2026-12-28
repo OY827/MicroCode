@@ -38,12 +38,10 @@ def create_fresh_session(
     avoid_id: str = "",
 ) -> Session:
     session = store.create(cwd, fresh_messages(messages, system_prompt))
-    if avoid_id and session.id == avoid_id:
-        suffix = 2
-        session.id = f"{avoid_id}-{suffix}"
-        while store.path_for(session.id).is_file():
-            suffix += 1
-            session.id = f"{avoid_id}-{suffix}"
+    attempts = 0
+    while avoid_id and session.id == avoid_id and attempts < 100:
+        session = store.create(cwd, fresh_messages(messages, system_prompt))
+        attempts += 1
     session.model_name = model_name
     store.save(session)
     return session

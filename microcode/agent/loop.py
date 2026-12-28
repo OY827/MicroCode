@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import os
 import time
 from typing import TYPE_CHECKING, Any, Callable
@@ -64,6 +65,8 @@ def run_agent_turn(
     replacement_state: ContentReplacementState | None = None,
     recovery_state: RecoveryState | None = None,
     compact_breaker: CompactBreaker | None = None,
+    on_message_append: Callable[[list[ChatMessage]], None] | None = None,
+    on_message_replace: Callable[[list[ChatMessage]], None] | None = None,
 ) -> list[ChatMessage]:
     """One user task: model <-> tools until the model answers or hits max_steps.
 
@@ -104,6 +107,8 @@ def run_agent_turn(
             replacement_state=replacement_state,
             recovery_state=recovery_state,
             compact_breaker=compact_breaker,
+            on_message_append=on_message_append,
+            on_message_replace=on_message_replace,
         )
 
     current_messages = list(messages)
@@ -131,7 +136,11 @@ def run_agent_turn(
         usage=usage,
         nested=False,
     )
+    before_inject = len(current_messages)
+    # New pending notifications must also be persisted with the turn transcript.
     current_messages[:] = inject_pending_notifications(cwd, list(current_messages))
+    if on_message_append and len(current_messages) > before_inject:
+        on_message_append(list(current_messages[before_inject:]))
     try:
         return _run_loop_body(
             model=model,
@@ -161,6 +170,8 @@ def run_agent_turn(
             replacement_state=replacement_state,
             recovery_state=recovery_state,
             compact_breaker=compact_breaker,
+            on_message_append=on_message_append,
+            on_message_replace=on_message_replace,
         )
     finally:
         fire("turn_end", cwd=cwd, runtime=runtime)
@@ -197,6 +208,8 @@ def _run_loop_body(
     replacement_state,
     recovery_state,
     compact_breaker,
+    on_message_append: Callable[[list[ChatMessage]], None] | None = None,
+    on_message_replace: Callable[[list[ChatMessage]], None] | None = None,
 ):
     max_chars = compact_limit() if compact_max_chars is None else compact_max_chars
     turn_replacement, turn_recovery, turn_breaker = resolve_compact_runtime(
@@ -207,6 +220,7 @@ def _run_loop_body(
     )
 
     for _ in range(max_steps):
+        before_compact = copy.deepcopy(current_messages)
         current_messages, report = compact_turn_messages(
             current_messages,
             max_chars=max_chars,
@@ -218,6 +232,8 @@ def _run_loop_body(
             recovery_state=turn_recovery,
             breaker=turn_breaker,
         )
+        if on_message_replace and (report.compacted or current_messages != before_compact):
+            on_message_replace(list(current_messages))
         if report.compacted and on_compact:
             on_compact(report)
         if report.compacted and tape is not None:
@@ -227,9 +243,12 @@ def _run_loop_body(
         from microcode.agents.runtime import bind_turn
         from microcode.agents.tasks import inject_pending_notifications
 
+        before_inject = len(current_messages)
         injected = inject_pending_notifications(cwd, current_messages)
         if injected is not current_messages:
             current_messages[:] = injected
+        if len(current_messages) > before_inject and on_message_append:
+            on_message_append(list(current_messages[before_inject:]))
         bind_turn(tools=tools, messages=current_messages, plan_only=plan_only, usage=usage)
 
         streamed = False
@@ -266,15 +285,20 @@ def _run_loop_body(
                         step=next_step,
                     )
             except KeyboardInterrupt:
-                return _interrupt_turn(
+                before_interrupt = len(current_messages)
+                updated = _interrupt_turn(
                     current_messages,
                     on_assistant_message=on_assistant_message,
                     on_text_delta=on_text_delta,
                     streamed=streamed,
                     tape=tape,
                 )
+                if on_message_append and len(updated) > before_interrupt:
+                    on_message_append(list(updated[before_interrupt:]))
+                return updated
             except Exception as error:  # noqa: BLE001
                 if not overflow_retried and is_context_overflow_error(error):
+                    before_overflow = copy.deepcopy(current_messages)
                     current_messages, report = compact_turn_messages(
                         current_messages,
                         force=True,
@@ -286,6 +310,8 @@ def _run_loop_body(
                         recovery_state=turn_recovery,
                         breaker=turn_breaker,
                     )
+                    if on_message_replace and (report.compacted or current_messages != before_overflow):
+                        on_message_replace(list(current_messages))
                     overflow_retried = True
                     if (report.compacted or report.notice) and on_compact:
                         on_compact(report)
@@ -302,7 +328,10 @@ def _run_loop_body(
                     tape.record_stop("api_error", detail=type(error).__name__, duration_ms=elapsed_ms(started))
                 if on_assistant_message:
                     on_assistant_message(fallback)
-                current_messages.append({"role": "assistant", "content": fallback})
+                fallback_message = {"role": "assistant", "content": fallback}
+                current_messages.append(fallback_message)
+                if on_message_append:
+                    on_message_append([fallback_message])
                 return current_messages
 
         if streamed and on_text_delta:
@@ -311,7 +340,10 @@ def _run_loop_body(
         if next_step.type != "tool_calls" or not next_step.calls:
             if not streamed and on_assistant_message:
                 on_assistant_message(next_step.content)
-            current_messages.append(assistant_transcript(next_step.content, next_step.thinking))
+            final_message = assistant_transcript(next_step.content, next_step.thinking)
+            current_messages.append(final_message)
+            if on_message_append:
+                on_message_append([final_message])
             return current_messages
 
         for call in calls_carrying_thinking(next_step.calls, next_step.thinking):
@@ -344,7 +376,8 @@ def _run_loop_body(
                     plan_only=plan_only,
                 )
             except KeyboardInterrupt:
-                return _interrupt_turn(
+                before_interrupt = len(current_messages)
+                updated = _interrupt_turn(
                     current_messages,
                     on_assistant_message=on_assistant_message,
                     on_text_delta=on_text_delta,
@@ -353,6 +386,9 @@ def _run_loop_body(
                     on_tool_result=on_tool_result,
                     tape=tape,
                 )
+                if on_message_append and len(updated) > before_interrupt:
+                    on_message_append(list(updated[before_interrupt:]))
+                return updated
 
             if tape is not None:
                 tape.record_tool(
@@ -365,23 +401,28 @@ def _run_loop_body(
             if on_tool_result:
                 on_tool_result(call["toolName"], result.output, not result.ok)
 
-            current_messages.append(tool_call_transcript(call))
-            current_messages.append(
-                {
-                    "role": "tool_result",
-                    "toolUseId": call["id"],
-                    "toolName": call["toolName"],
-                    "content": result.output,
-                    "isError": not result.ok,
-                }
-            )
+            call_message = tool_call_transcript(call)
+            result_message = {
+                "role": "tool_result",
+                "toolUseId": call["id"],
+                "toolName": call["toolName"],
+                "content": result.output,
+                "isError": not result.ok,
+            }
+            current_messages.append(call_message)
+            current_messages.append(result_message)
+            if on_message_append:
+                on_message_append([call_message, result_message])
 
     fallback = "Reached the maximum tool step limit for this turn."
     if tape is not None:
         tape.record_stop("max_steps")
     if on_assistant_message:
         on_assistant_message(fallback)
-    current_messages.append({"role": "assistant", "content": fallback})
+    fallback_message = {"role": "assistant", "content": fallback}
+    current_messages.append(fallback_message)
+    if on_message_append:
+        on_message_append([fallback_message])
     return current_messages
 
 
@@ -414,6 +455,8 @@ async def arun_agent_turn(
     on_event: Callable[..., None] | None = None,
     plan_only: bool = False,
     cancel=None,
+    on_message_append: Callable[[list[ChatMessage]], None] | None = None,
+    on_message_replace: Callable[[list[ChatMessage]], None] | None = None,
 ) -> list[ChatMessage]:
     """Async default-graph turn. The loop engine stays on the existing sync path."""
 
@@ -447,6 +490,8 @@ async def arun_agent_turn(
             on_event=on_event,
             plan_only=plan_only,
             cancel=cancel,
+            on_message_append=on_message_append,
+            on_message_replace=on_message_replace,
         )
 
     import asyncio
@@ -480,6 +525,8 @@ async def arun_agent_turn(
         on_event=on_event,
         plan_only=plan_only,
         cancel=cancel,
+        on_message_append=on_message_append,
+        on_message_replace=on_message_replace,
     )
 
 

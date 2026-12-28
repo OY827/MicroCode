@@ -16,7 +16,13 @@ def test_status_lists_live_chat_facts(tmp_path: Path, monkeypatch) -> None:
     store = SessionStore(tmp_path)
     session = store.create(str(tmp_path), [{"role": "system", "content": "sys"}])
     memory = ProjectMemory(tmp_path)
-    memory.append("Use pytest")
+    memory.create_note(
+        "project",
+        "project_knowledge",
+        "Use pytest",
+        "Run unit tests with pytest",
+        "Use pytest.",
+    )
     permissions = PermissionStore(tmp_path / "perm.json")
     permissions.allow("write", "notes.txt")
     text = format_status(

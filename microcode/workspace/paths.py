@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from microcode.tools.registry import ToolContext
+if TYPE_CHECKING:
+    from microcode.tools.registry import ToolContext
 
 
 def workspace_root(cwd: str) -> Path:

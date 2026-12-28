@@ -5,8 +5,9 @@ import re
 import time
 from functools import lru_cache
 
+from microcode.session.store import relative_time
 from microcode.tui.commands import SlashCommand
-from microcode.tui.state import PendingPrompt
+from microcode.tui.state import PendingPrompt, ScreenState, filtered_resume_sessions
 from microcode.tui.theme import theme
 
 RESET = "\x1b[0m"
@@ -221,6 +222,50 @@ def render_slash_menu(commands: list[SlashCommand], selected: int, width: int | 
             label = f"{colors.command_highlight_bg}{label}{RESET}"
         lines.append(panel_row(label, cols, colors.input))
     lines.append(border_line("bottom", cols, colors.input))
+    return "\n".join(lines)
+
+
+def render_resume_selector(state: ScreenState, width: int | None = None) -> str:
+    """Interactive `/resume` list: filter box, selected row, metadata."""
+
+    colors = theme()
+    cols = width or terminal_size()[0]
+    cols = max(40, cols)
+    lines = [
+        border_line("top", cols, colors.command_highlight_bg),
+        panel_row(
+            f"{colors.bold}Resume session{RESET}  {colors.subtle}type to filter  Esc cancel{RESET}",
+            cols,
+            colors.command_highlight_bg,
+        ),
+        panel_row(f"search> {state.resume_query}_", cols, colors.command_highlight_bg),
+    ]
+    if state.resume_loading:
+        lines.append(panel_row("Loading saved sessions...", cols, colors.command_highlight_bg))
+        lines.append(border_line("bottom", cols, colors.command_highlight_bg))
+        return "\n".join(lines)
+    matches = filtered_resume_sessions(state)
+    if not matches:
+        empty = "No matching sessions." if state.resume_query else "No saved sessions."
+        lines.append(panel_row(colors.subtle + empty + RESET, cols, colors.command_highlight_bg))
+        lines.append(border_line("bottom", cols, colors.command_highlight_bg))
+        return "\n".join(lines)
+    selected = max(0, min(state.resume_selected, len(matches) - 1))
+    window = 8
+    start = max(0, min(selected - window // 2, len(matches) - window))
+    visible = matches[start : start + window]
+    for offset, session in enumerate(visible):
+        index = start + offset
+        marker = "▸" if index == selected else " "
+        label = (
+            f"{marker} {session.display_title}  "
+            f"{colors.subtle}{relative_time(session.updated_at)} · "
+            f"{session.model_label} · {session.size_label}{RESET}"
+        )
+        if index == selected:
+            label = f"{colors.command_highlight_bg}{label}{RESET}"
+        lines.append(panel_row(label, cols, colors.command_highlight_bg))
+    lines.append(border_line("bottom", cols, colors.command_highlight_bg))
     return "\n".join(lines)
 
 

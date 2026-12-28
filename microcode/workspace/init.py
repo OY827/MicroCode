@@ -5,8 +5,6 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from microcode.memory.store import ProjectMemory
-
 INIT_RELATIVE = Path(".microcode") / "INIT.md"
 INIT_TAG = "project-init"
 INIT_MAX_CHARS = 4_000
@@ -127,15 +125,10 @@ def load_init_markdown(root: str | Path, *, max_chars: int = INIT_MAX_CHARS) -> 
     return text
 
 
-def run_init(root: str | Path, memory: ProjectMemory | None = None) -> str:
-    """Scan the workspace, write INIT.md, and remember a one-line note."""
+def run_init(root: str | Path, memory: object | None = None) -> str:
+    """Scan the workspace and write INIT.md. Never edits MICROCODE.md or memory notes."""
 
+    del memory  # Kept for call-site compatibility; /init only writes INIT.md.
     report = scan_project(root)
     path = write_init_file(root, report)
-    if memory is not None:
-        memory.manager.upsert_tagged(
-            report.memory_line(),
-            tag=INIT_TAG,
-            extra_tags=["init"],
-        )
     return f"Wrote {path}\n\n{report.markdown()}"

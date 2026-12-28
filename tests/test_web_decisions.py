@@ -168,12 +168,12 @@ def test_edit_writes_browser_text_and_ask_feeds_the_model(tmp_path, monkeypatch:
     ask_events = _finish_turn(client, session_id, ask_turn)
     names = [item["event"] for item in ask_events]
     assert names.index("ask_required") < names.index("done")
-    stored = json.loads(
-        (tmp_path / ".microcode" / "sessions" / f"{session_id}.json").read_text(encoding="utf-8")
-    )
+    from microcode.session.store import SessionStore
+
+    stored = SessionStore(tmp_path).load(session_id)
     answers = [
         message["content"]
-        for message in stored["messages"]
+        for message in stored.messages
         if message.get("role") == "tool_result" and message.get("toolName") == "ask_user"
     ]
     assert answers[-1] == "the browser answer"
@@ -365,17 +365,17 @@ def test_cancel_ask_feeds_cancel_marker(tmp_path, monkeypatch: pytest.MonkeyPatc
 
     events = _finish_turn(client, session_id, turn_id)
     assert "cancelled" in [item["event"] for item in events]
-    stored = json.loads(
-        (tmp_path / ".microcode" / "sessions" / f"{session_id}.json").read_text(encoding="utf-8")
-    )
+    from microcode.session.store import SessionStore
+
+    stored = SessionStore(tmp_path).load(session_id)
     answers = [
         message["content"]
-        for message in stored["messages"]
+        for message in stored.messages
         if message.get("role") == "tool_result" and message.get("toolName") == "ask_user"
     ]
     assert answers
     assert answers[-1] in {"(user cancelled)", "Interrupted by user."}
-    assert stored["messages"][-1]["content"] == "Interrupted by user."
+    assert stored.messages[-1]["content"] == "Interrupted by user."
 
 
 def test_approve_escaping_path_returns_400_and_writes_nothing(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:

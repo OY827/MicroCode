@@ -39,7 +39,8 @@ def test_save_and_load_roundtrip(tmp_path: Path) -> None:
     loaded = store.load()
     assert loaded.id == session.id
     assert loaded.messages[0]["content"] == "sys"
-    assert (tmp_path / ".microcode" / "sessions" / f"{session.id}.json").is_file()
+    assert (tmp_path / ".microcode" / "sessions.sqlite").is_file()
+    assert store.exists(session.id)
 
 
 def test_same_second_creates_get_unique_ids(tmp_path: Path, monkeypatch) -> None:
@@ -64,7 +65,7 @@ def test_delete_removes_the_file_and_repairs_latest(tmp_path: Path) -> None:
     assert store.latest_id() == second.id
 
     assert store.delete(second.id) is True
-    assert not (tmp_path / ".microcode" / "sessions" / f"{second.id}.json").exists()
+    assert not store.exists(second.id)
     assert store.latest_id() == first.id
     assert store.load().id == first.id
 
@@ -165,13 +166,22 @@ def test_plan_only_roundtrip_and_missing_keys_default_off(tmp_path: Path) -> Non
     assert loaded.plan["items"][0]["target"] == "notes.txt"
 
     import json
+    import sqlite3
 
-    path = tmp_path / ".microcode" / "sessions" / f"{session.id}.json"
-    data = json.loads(path.read_text(encoding="utf-8"))
-    data.pop("plan_only", None)
-    data.pop("plan_decision", None)
-    data.pop("plan", None)
-    path.write_text(json.dumps(data), encoding="utf-8")
+    conn = sqlite3.connect(tmp_path / ".microcode" / "sessions.sqlite")
+    try:
+        row = conn.execute("SELECT meta FROM sessions WHERE id = ?", (session.id,)).fetchone()
+        data = json.loads(row[0])
+        data.pop("plan_only", None)
+        data.pop("plan_decision", None)
+        data.pop("plan", None)
+        conn.execute(
+            "UPDATE sessions SET meta = ? WHERE id = ?",
+            (json.dumps(data), session.id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
     restored = store.load(session.id)
     assert restored.plan_only is False
     assert restored.plan_decision == ""
@@ -245,11 +255,11 @@ def test_session_delete_requires_target_and_replaces_current(tmp_path: Path) -> 
     store.save(session)
     missing = _local("/session delete", tmp_path, session, store)
     assert "Usage: /session delete" in missing.output
-    assert store.path_for(session.id).is_file()
+    assert store.exists(session.id)
     deleted = _local(f"/session delete {session.id}", tmp_path, session, store)
     assert deleted.session is not None
     assert deleted.session.id != session.id
-    assert not store.path_for(session.id).is_file()
-    assert store.path_for(deleted.session.id).is_file()
+    assert not store.exists(session.id)
+    assert store.exists(deleted.session.id)
     traversal = _local("/session delete ../secret", tmp_path, deleted.session, store)
     assert "not found" in traversal.output.lower() or "Invalid" in traversal.output

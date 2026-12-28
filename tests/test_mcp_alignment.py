@@ -646,11 +646,25 @@ def test_discovered_set_is_not_written_to_session(tmp_path: Path) -> None:
             ToolContext(cwd=str(tmp_path)),
         )
         store.save(session)
-        saved = json.loads(
-            (tmp_path / ".microcode" / "sessions" / f"{session.id}.json").read_text(encoding="utf-8")
-        )
+        import sqlite3
+
+        conn = sqlite3.connect(store.db_path)
+        try:
+            meta = conn.execute(
+                "SELECT meta FROM sessions WHERE id = ?", (session.id,)
+            ).fetchone()[0]
+            raw_messages = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT raw FROM messages WHERE session_id = ?", (session.id,)
+                )
+            ]
+        finally:
+            conn.close()
+        saved = json.loads(meta)
         assert "discovered" not in saved
         assert "mcp_discovered" not in saved
+        assert all("mcp_discovered" not in str(raw) for raw in raw_messages)
         fresh = connect_mcp(str(tmp_path), {"fake": _stdio_config()})
         try:
             assert fresh.catalog is not None

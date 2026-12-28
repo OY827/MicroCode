@@ -6,7 +6,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from microcode.agent.loop import arun_agent_turn, run_agent_turn
+from microcode.agent.loop import INTERRUPTED_MESSAGE, arun_agent_turn, run_agent_turn
 from microcode.session.checkpoint import (
     WriteCheckpoint,
     format_checkpoints,
@@ -32,7 +32,8 @@ from microcode.workspace.init import run_init
 from microcode.agent.prompt import build_system_prompt
 from microcode.app.readiness import build_readiness_report
 from microcode.session.store import Session, SessionStore, format_replay, summarize_session, summarize_session_list
-from microcode.memory.note import finish_session_memory
+from microcode.session.resume import resume_session
+from microcode.memory.updater import after_turn as after_memory_turn
 from microcode.app.status import format_status
 from microcode.app.shortcuts import execute_tool_shortcut, parse_tool_shortcut
 from microcode.commands import (
@@ -164,6 +165,25 @@ def _switch_result(session: Session, output: str) -> LocalCommandResult:
     )
 
 
+def _turn_persistence(
+    store: SessionStore | None,
+    session: Session | None,
+) -> tuple[Callable[[list[ChatMessage]], None] | None, Callable[[list[ChatMessage]], None] | None]:
+    """Callbacks that append/replace turn messages in the SQLite writer."""
+
+    if store is None or session is None:
+        return None, None
+
+    def append(messages: list[ChatMessage]) -> None:
+        if messages:
+            store.append_messages(session.id, list(messages))
+
+    def replace(messages: list[ChatMessage]) -> None:
+        store.replace_messages(session, list(messages))
+
+    return append, replace
+
+
 def _handle_clear_command(
     *,
     session: Session | None,
@@ -191,6 +211,54 @@ def _handle_clear_command(
     return _switch_result(fresh, f"session: {fresh.id}\nprevious: {previous}")
 
 
+def _handle_resume_command(
+    text: str,
+    *,
+    session: Session | None,
+    store: SessionStore | None,
+    messages: list[ChatMessage],
+    cwd: str,
+    model: ModelAdapter | None = None,
+    tools: ToolRegistry | None = None,
+    usage: UsageLedger | None = None,
+) -> LocalCommandResult:
+    if store is None:
+        return LocalCommandResult(handled=True, output="No session store.")
+    parts = text.strip().split(None, 1)
+    token = parts[1].strip() if len(parts) > 1 else ""
+    target: Session | None
+    if token:
+        target = resolve_session_ref(store, token)
+        if target is None:
+            return LocalCommandResult(handled=True, output=f"Session not found: {token}")
+        target_arg: Session | str = target
+    else:
+        target_arg = ""
+    from microcode.hooks.runtime import end_session_hooks, start_session_hooks
+
+    try:
+        end_session_hooks(session)
+        _save_current_session(session, store, messages)
+        result = resume_session(
+            store,
+            target_arg,
+            cwd=cwd,
+            model=model,
+            tools=tools,
+            usage=usage,
+        )
+    except FileNotFoundError:
+        return LocalCommandResult(handled=True, output="No saved sessions.")
+    except Exception as error:  # noqa: BLE001
+        return LocalCommandResult(handled=True, output=f"Could not resume session: {error}")
+    resumed = result.session
+    start_session_hooks(resumed)
+    output = result.resumed_notice
+    if result.pause_notice:
+        output = f"{output}\n{result.pause_notice}"
+    return _switch_result(resumed, output)
+
+
 def _handle_session_command(
     text: str,
     *,
@@ -200,6 +268,9 @@ def _handle_session_command(
     cwd: str,
     system_prompt: str | None,
     model_name: str,
+    model: ModelAdapter | None = None,
+    tools: ToolRegistry | None = None,
+    usage: UsageLedger | None = None,
 ) -> LocalCommandResult:
     from microcode.session.store import summarize_session
 
@@ -238,9 +309,20 @@ def _handle_session_command(
 
         end_session_hooks(session)
         _save_current_session(session, store, messages)
-        store.save(target)
+        result = resume_session(
+            store,
+            target,
+            cwd=cwd,
+            model=model,
+            tools=tools,
+            usage=usage,
+        )
+        target = result.session
         start_session_hooks(target)
-        return _switch_result(target, f"session: resumed {target.id}")
+        output = f"session: resumed {target.id}\n{result.resumed_notice}"
+        if result.pause_notice:
+            output = f"{output}\n{result.pause_notice}"
+        return _switch_result(target, output)
     if action == "delete":
         if not rest:
             return LocalCommandResult(handled=True, output=SESSION_DELETE_USAGE)
@@ -392,12 +474,58 @@ def apply_local_command(
     jobs: JobStore | None = None,
     usage: UsageLedger | None = None,
 ) -> LocalCommandResult:
+    """Run a local slash command without leaking turn bindings to later calls."""
+
+    from microcode.agents.runtime import turn_scope
+
+    values: dict[str, object] = {}
+    if session is not None:
+        values["session_id"] = session.id
+    with turn_scope(**values):
+        return _apply_local_command(
+            text,
+            model=model,
+            tools=tools,
+            messages=messages,
+            cwd=cwd,
+            session=session,
+            store=store,
+            memory=memory,
+            system_prompt=system_prompt,
+            mcp_status=mcp_status,
+            permissions=permissions,
+            todos=todos,
+            jobs=jobs,
+            usage=usage,
+        )
+
+
+def _apply_local_command(
+    text: str,
+    *,
+    model: ModelAdapter,
+    tools: ToolRegistry,
+    messages: list[ChatMessage],
+    cwd: str,
+    session: Session | None = None,
+    store: SessionStore | None = None,
+    memory: ProjectMemory | None = None,
+    system_prompt: str | None = None,
+    mcp_status: str | None = None,
+    permissions: PermissionStore | None = None,
+    todos: TodoStore | None = None,
+    jobs: JobStore | None = None,
+    usage: UsageLedger | None = None,
+) -> LocalCommandResult:
     """Run a local slash command. `/compact` may call the current model to summarize."""
 
     from microcode.commands.catalog import ensure_commands
 
     bind_session_activation(session)
     if session is not None:
+        from microcode.agents.runtime import bind_turn
+
+        bind_turn(session_id=session.id)
         from microcode.hooks.runtime import bind_session_hooks
 
         bind_session_hooks(session)
@@ -517,6 +645,20 @@ def apply_local_command(
             cwd=cwd,
             system_prompt=system_prompt,
             model_name=model_label(current_model),
+            model=current_model,
+            tools=tools,
+            usage=ledger,
+        )
+    if local == "resume":
+        return _handle_resume_command(
+            text,
+            session=session,
+            store=store,
+            messages=current,
+            cwd=cwd,
+            model=current_model,
+            tools=tools,
+            usage=ledger,
         )
     if local == "sessions":
         if store is None:
@@ -596,31 +738,12 @@ def apply_local_command(
     if local == "memory":
         if memory is None:
             return LocalCommandResult(handled=True, output="No project memory store.")
-        action, note = parse_memory_command(text)
-        if action == "add":
-            output = memory.append(note)
-            if note.strip() and system_prompt is not None:
-                current = apply_system_message(
-                    current, build_system_prompt(system_prompt, cwd, memory=memory)
-                )
-                if session is not None:
-                    session.messages = current
-                    if store is not None:
-                        store.save(session)
-                return LocalCommandResult(handled=True, output=output, messages=current)
-            return LocalCommandResult(handled=True, output=output)
+        action, _note = parse_memory_command(text)
         if action == "show":
             return LocalCommandResult(handled=True, output=memory.display())
-        if action == "search":
-            return LocalCommandResult(handled=True, output=memory.format_search(note))
-        if action == "maintain":
-            return LocalCommandResult(handled=True, output=memory.maintain())
         return LocalCommandResult(
             handled=True,
-            output=(
-                "Usage: /memory  |  /memory add [user:|project:|local:] <note>  |  "
-                "/memory search <query>  |  /memory maintain"
-            ),
+            output="Usage: /memory (shows the project and user MEMORY.md indexes)",
         )
     if local == "skills":
         return LocalCommandResult(
@@ -660,9 +783,14 @@ def apply_local_command(
         return LocalCommandResult(handled=True, output=build_readiness_report().format())
     if local == "init":
         report = run_init(cwd, memory)
-        if memory is not None and system_prompt is not None:
+        if system_prompt is not None:
             current = apply_system_message(
-                current, build_system_prompt(system_prompt, cwd, memory=memory)
+                current,
+                build_system_prompt(
+                    system_prompt,
+                    cwd,
+                    memory=memory.index_text() if memory is not None else None,
+                ),
             )
             if session is not None:
                 session.messages = current
@@ -722,12 +850,14 @@ def run_user_turn(
         from microcode.hooks.runtime import start_session_hooks
 
         start_session_hooks(session, on_event=on_event)
+    append_message, replace_messages = _turn_persistence(store, session)
     next_messages, turn_start, tape, current_checkpoint = _prepare_user_turn(
         model=model,
         messages=messages,
         user_text=user_text,
         cwd=cwd,
         session=session,
+        store=store,
         system_prompt=system_prompt,
         memory=memory,
         turn_id=turn_id,
@@ -760,7 +890,10 @@ def run_user_turn(
             tape=tape,
             cancel=cancel,
         )
-        next_messages.append({"role": "assistant", "content": reply})
+        reply_message: ChatMessage = {"role": "assistant", "content": reply}
+        next_messages.append(reply_message)
+        if append_message is not None:
+            append_message([reply_message])
         if on_assistant_message:
             on_assistant_message(reply)
     else:
@@ -795,6 +928,8 @@ def run_user_turn(
             tape=tape,
             thread_id=session.id if session is not None else None,
             max_steps=max_steps,
+            on_message_append=append_message,
+            on_message_replace=replace_messages,
         )
     return _finish_user_turn(
         next_messages,
@@ -804,6 +939,11 @@ def run_user_turn(
         usage=usage,
         checkpoint=current_checkpoint,
         turn_start=turn_start,
+        memory=memory,
+        user_text=user_text,
+        cwd=cwd,
+        cancel=cancel,
+        async_mode=False,
     )
 
 
@@ -845,12 +985,14 @@ async def arun_user_turn(
         from microcode.hooks.runtime import start_session_hooks
 
         start_session_hooks(session, on_event=on_event)
+    append_message, replace_messages = _turn_persistence(store, session)
     next_messages, turn_start, tape, current_checkpoint = _prepare_user_turn(
         model=model,
         messages=messages,
         user_text=user_text,
         cwd=cwd,
         session=session,
+        store=store,
         system_prompt=system_prompt,
         memory=memory,
         turn_id=turn_id,
@@ -883,7 +1025,10 @@ async def arun_user_turn(
             tape=tape,
             cancel=cancel,
         )
-        next_messages.append({"role": "assistant", "content": reply})
+        reply_message: ChatMessage = {"role": "assistant", "content": reply}
+        next_messages.append(reply_message)
+        if append_message is not None:
+            append_message([reply_message])
         if on_assistant_message:
             on_assistant_message(reply)
     else:
@@ -918,6 +1063,8 @@ async def arun_user_turn(
             tape=tape,
             thread_id=session.id if session is not None else None,
             max_steps=max_steps,
+            on_message_append=append_message,
+            on_message_replace=replace_messages,
         )
     return _finish_user_turn(
         next_messages,
@@ -927,6 +1074,11 @@ async def arun_user_turn(
         usage=usage,
         checkpoint=current_checkpoint,
         turn_start=turn_start,
+        memory=memory,
+        user_text=user_text,
+        cwd=cwd,
+        cancel=cancel,
+        async_mode=True,
     )
 
 
@@ -937,6 +1089,7 @@ def _prepare_user_turn(
     user_text: str,
     cwd: str,
     session: Session | None,
+    store: SessionStore | None = None,
     system_prompt: str | None,
     memory: ProjectMemory | None,
     turn_id: str,
@@ -948,17 +1101,32 @@ def _prepare_user_turn(
     if expand_prompt and skill_messages is None:
         user_text = expand_prompt_command(user_text)
     next_messages = list(messages)
+    had_system = bool(next_messages) and next_messages[0].get("role") == "system"
     if system_prompt is not None:
         next_messages = apply_system_message(
             next_messages,
-            build_system_prompt(system_prompt, cwd, query=original_text, memory=memory, tools=tools),
+            build_system_prompt(
+                system_prompt,
+                cwd,
+                query=original_text,
+                memory=memory.index_text() if memory is not None else None,
+                tools=tools,
+            ),
         )
+    added: list[ChatMessage] = []
+    if system_prompt is not None and not had_system and next_messages:
+        added.append(dict(next_messages[0]))
     if skill_messages is not None:
         next_messages.extend(skill_messages)
         turn_start = len(next_messages) - len(skill_messages)
+        added.extend(skill_messages)
     else:
-        next_messages.append({"role": "user", "content": user_text})
+        user_message: ChatMessage = {"role": "user", "content": user_text}
+        next_messages.append(user_message)
         turn_start = len(next_messages) - 1
+        added.append(user_message)
+    if store is not None and session is not None and added:
+        store.append_messages(session.id, added)
     tape = open_turn_tape(cwd, session.id if session is not None else "", turn_id=turn_id)
     if tape is not None:
         tape.record_user(original_text)
@@ -1016,6 +1184,11 @@ def _finish_user_turn(
     usage: UsageLedger | None,
     checkpoint: WriteCheckpoint,
     turn_start: int,
+    memory: ProjectMemory | None = None,
+    user_text: str = "",
+    cwd: str = "",
+    cancel: Any = None,
+    async_mode: bool = False,
 ) -> list[ChatMessage]:
     if session is not None:
         session.messages = next_messages
@@ -1034,6 +1207,25 @@ def _finish_user_turn(
         persist_once_hooks(session)
         if store is not None:
             store.save(session)
+    if memory is not None:
+        cancelled = bool(getattr(cancel, "is_cancelled", lambda: False)())
+        last = next_messages[-1] if next_messages else {}
+        content = str(last.get("content") or "")
+        failed = (
+            cancelled
+            or (last.get("role") == "assistant" and content == INTERRUPTED_MESSAGE)
+            or content.startswith("Model API error")
+        )
+        after_memory_turn(
+            memory,
+            model,
+            next_messages,
+            session_id=session.id if session is not None else "",
+            user_text=user_text,
+            success=not failed,
+            async_mode=async_mode,
+            cwd=cwd or None,
+        )
     return next_messages
 
 
@@ -1124,8 +1316,6 @@ def run_repl(
                 print(file=sys.stderr)
                 continue
             if raw == "":
-                if memory is not None:
-                    print(finish_session_memory(memory, messages=current, session=session), file=sys.stderr)
                 print(file=sys.stderr)
                 break
 
@@ -1161,11 +1351,6 @@ def run_repl(
                 if local.model is not None:
                     current_model = local.model
                 if local.exit:
-                    if memory is not None:
-                        print(
-                            finish_session_memory(memory, messages=current, session=session),
-                            file=sys.stderr,
-                        )
                     _print_local(local.output)
                     break
                 _print_local(local.output)

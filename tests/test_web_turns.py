@@ -229,10 +229,10 @@ def test_mock_turn_emits_tool_then_done_and_saves_messages(tmp_path, monkeypatch
     assert "tool_start" in names
     assert names.index("tool_start") < names.index("done")
     assert events[names.index("tool_start")]["data"]["name"] == "list_files"
-    stored = json.loads(
-        (tmp_path / ".microcode" / "sessions" / f"{session_id}.json").read_text(encoding="utf-8")
-    )
-    assert stored["messages"] == captured["messages"]
+    from microcode.session.store import SessionStore
+
+    stored = SessionStore(tmp_path).load(session_id)
+    assert stored.messages == captured["messages"]
     assert captured["messages"][-1]["role"] == "assistant"
 
 

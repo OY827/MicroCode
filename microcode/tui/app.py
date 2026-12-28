@@ -8,7 +8,6 @@ from typing import Any, Callable
 
 from microcode.model.factory import model_label
 from microcode.app.repl import apply_local_command, handle_local_command, run_user_turn
-from microcode.memory.note import finish_session_memory
 from microcode.session.store import Session
 from microcode.app.shortcuts import execute_tool_shortcut, parse_tool_shortcut
 from microcode.tools.registry import WriteDecision
@@ -18,6 +17,7 @@ from microcode.tui.chrome import (
     render_footer,
     render_input_prompt,
     render_permission_prompt,
+    render_resume_selector,
     render_slash_menu,
     terminal_size,
 )
@@ -33,7 +33,7 @@ from microcode.tui.screen import (
     is_dumb_terminal,
     show_cursor,
 )
-from microcode.tui.state import PendingPrompt, ScreenState, TuiContext
+from microcode.tui.state import PendingPrompt, ScreenState, SessionState, TuiContext
 from microcode.tui.transcript import render_transcript
 from microcode.types import ChatMessage
 
@@ -253,6 +253,9 @@ def render_screen(ctx: TuiContext, state: ScreenState) -> None:
     if state.pending is not None:
         overlay = render_permission_prompt(state.pending, width=cols).splitlines()
         prompt: list[str] = []
+    elif state.session_state == SessionState.RESUMING:
+        overlay = render_resume_selector(state, width=cols).splitlines()
+        prompt: list[str] = []
     else:
         prompt = [render_input_prompt(state.input, state.cursor_offset, width=cols)]
         commands = matching_slash_commands(state.input)
@@ -283,12 +286,55 @@ def _remember_history(state: ScreenState, text: str) -> None:
     state.history_draft = ""
 
 
+def _reset_resume_state(state: ScreenState) -> None:
+    state.session_state = SessionState.IDLE
+    state.resume_query = ""
+    state.resume_sessions = []
+    state.resume_selected = 0
+    state.resume_loading = False
+    state.resume_notice = ""
+
+
 def submit_line(ctx: TuiContext, state: ScreenState, text: str, rerender: Callable[[], None]) -> bool:
     stripped = text.strip()
     if not stripped:
         return False
     local_name = handle_local_command(stripped)
+    if state.session_state == SessionState.RESUMING and local_name != "resume":
+        return False
+    if state.session_state == SessionState.RUNNING and local_name == "resume":
+        state.push("assistant", "请等待当前任务完成")
+        rerender()
+        return False
     _remember_history(state, stripped)
+    if local_name == "resume":
+        command_parts = stripped.split(None, 1)
+        has_target = len(command_parts) > 1 and bool(command_parts[1].strip())
+        if state.is_busy:
+            state.push("assistant", "请等待当前任务完成")
+            rerender()
+            return False
+        if not has_target:
+            state.push("user", stripped)
+            state.session_state = SessionState.RESUMING
+            state.resume_loading = True
+            state.resume_query = ""
+            state.resume_sessions = []
+            state.resume_selected = 0
+            state.resume_notice = ""
+            state.status = "RESUMING"
+            rerender()
+            try:
+                sessions = ctx.store.list_summaries(limit=50) if ctx.store is not None else []
+            except Exception as error:  # noqa: BLE001
+                sessions = []
+                state.resume_notice = f"Could not load sessions: {error}"
+            state.resume_sessions = list(sessions)
+            state.resume_loading = False
+            if state.resume_notice:
+                state.push("progress", state.resume_notice)
+            rerender()
+            return False
     if local_name == "exit":
         apply_local_command(
             stripped,
@@ -345,12 +391,17 @@ def submit_line(ctx: TuiContext, state: ScreenState, text: str, rerender: Callab
             ctx.messages = list(result.messages or result.session.messages)
             state.transcript = transcript_from_messages(ctx.messages)
             state.next_entry_id = len(state.transcript) + 1
+            _reset_resume_state(state)
             if ctx.permissions is not None:
                 ctx.permissions.bind_session(ctx.session, ctx.store)
         elif result.messages is not None:
             ctx.messages = result.messages
         if result.model is not None:
             ctx.model = result.model
+        if local_name == "resume":
+            if result.session is None:
+                _reset_resume_state(state)
+            state.status = "Idle"
         if result.output:
             state.push("assistant", result.output.rstrip("\n"))
         if result.handled:
@@ -393,6 +444,7 @@ def _start_worker(
     from microcode.turn_status import DONE, FAILED, STOPPED, WORKING
 
     state.is_busy = True
+    state.session_state = SessionState.RUNNING
     state.status = WORKING
     state.agent_done = False
     state.agent_error = None
@@ -406,6 +458,7 @@ def _start_worker(
             state.push("assistant", state.agent_error)
         finally:
             state.is_busy = False
+            state.session_state = SessionState.IDLE
             state.active_tool = None
             if state.agent_error:
                 state.status = FAILED
@@ -820,8 +873,5 @@ def run_tui(
     finally:
         show_cursor()
         exit_alternate_screen()
-        if ctx.memory is not None:
-            note = finish_session_memory(ctx.memory, messages=ctx.messages, session=ctx.session)
-            print(note, file=sys.stderr)
         print("bye", file=sys.stderr)
     return ctx.messages

@@ -23,7 +23,7 @@ def format_status(
     """Plain snapshot of this chat. Local only."""
 
     user_turns = sum(1 for message in messages if message.get("role") == "user")
-    notes = len(memory.manager.all_entries()) if memory is not None else 0
+    notes = memory.note_count() if memory is not None else 0
     writes = len(permissions.writes) if permissions is not None else 0
     commands = len(permissions.commands) if permissions is not None else 0
     undoable = len(session.checkpoint) if session is not None else 0

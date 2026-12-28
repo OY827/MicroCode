@@ -4,7 +4,11 @@ from typing import Callable
 
 from microcode.tui.commands import matching_slash_commands
 from microcode.tui.input_parser import KeyEvent, ParsedInputEvent, TextEvent, WheelEvent
-from microcode.tui.state import ScreenState
+from microcode.tui.state import (
+    ScreenState,
+    SessionState,
+    filtered_resume_sessions,
+)
 from microcode.tui.transcript import max_scroll_offset
 
 SubmitFn = Callable[[str], bool]
@@ -102,6 +106,9 @@ def handle_event(
     if state.pending is not None:
         return _handle_pending(state, event, on_approval=on_approval, on_ask=on_ask)
 
+    if state.session_state == SessionState.RESUMING:
+        return _handle_resume_selector(state, event, submit)
+
     if isinstance(event, WheelEvent):
         scroll_transcript(state, 3 if event.direction == "up" else -3, width=width, height=height)
         return False
@@ -111,6 +118,59 @@ def handle_event(
         return _handle_key(state, event, commands, submit, width=width, height=height)
     if isinstance(event, TextEvent):
         return _handle_text(state, event, submit)
+    return False
+
+
+def _handle_resume_selector(
+    state: ScreenState,
+    event: ParsedInputEvent,
+    submit: SubmitFn,
+) -> bool:
+    """Keys for the `/resume` overlay. Search text is independent of input box."""
+
+    matches = filtered_resume_sessions(state)
+    if isinstance(event, KeyEvent):
+        if event.name in {"escape"}:
+            state.session_state = SessionState.IDLE
+            state.resume_query = ""
+            state.resume_sessions = []
+            state.resume_selected = 0
+            state.resume_loading = False
+            state.resume_notice = ""
+            state.status = "Idle"
+            state.push("progress", "Resume cancelled.")
+            return False
+        if event.name == "up":
+            if matches:
+                state.resume_selected = (state.resume_selected - 1) % len(matches)
+            return False
+        if event.name == "down":
+            if matches:
+                state.resume_selected = (state.resume_selected + 1) % len(matches)
+            return False
+        if event.name == "backspace":
+            if state.resume_query:
+                state.resume_query = state.resume_query[:-1]
+                state.resume_selected = 0
+            return False
+        if event.name == "return":
+            if not matches:
+                return False
+            selected = matches[max(0, min(state.resume_selected, len(matches) - 1))]
+            return submit(f"/resume {selected.id}")
+        if event.name == "home":
+            state.resume_selected = 0
+            return False
+        if event.name == "end" and matches:
+            state.resume_selected = len(matches) - 1
+            return False
+        return False
+    if isinstance(event, TextEvent) and not event.ctrl:
+        text = str(event.text or "")
+        if text and text not in {"\r", "\n"}:
+            state.resume_query += text
+            state.resume_selected = 0
+        return False
     return False
 
 
@@ -208,7 +268,10 @@ def _handle_key(
         state.input = ""
         state.cursor_offset = 0
         state.selected_slash_index = 0
-        if not submitted.strip() or state.is_busy:
+        if not submitted.strip():
+            return False
+        command_name = submitted.strip().split(None, 1)[0].lower()
+        if state.is_busy and command_name != "/resume":
             return False
         return submit(submitted)
 

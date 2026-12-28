@@ -74,7 +74,7 @@ def test_web_session_resumes_in_cli_once(tmp_path, monkeypatch: pytest.MonkeyPat
     )
     captured = capsys.readouterr()
     assert code == 0
-    assert f"session: resumed {session_id}" in captured.err
+    assert f"已恢复会话 {session_id}，共 " in captured.err
 
     resumed = SessionStore(tmp_path).load(session_id)
     user_rows = [

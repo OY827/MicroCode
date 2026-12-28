@@ -149,6 +149,54 @@ def test_large_tool_call_input_is_compacted() -> None:
     assert compacted_input["original_chars"] > 400
 
 
+def test_current_turn_tool_call_input_is_preserved() -> None:
+    payload = {"prompt": "work " * 200, "description": "current"}
+    messages, report = compact_messages(
+        [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "old"},
+            {"role": "assistant", "content": "old answer"},
+            {"role": "user", "content": "now"},
+            {
+                "role": "assistant_tool_call",
+                "toolUseId": "1",
+                "toolName": "Agent",
+                "input": payload,
+            },
+            {"role": "tool_result", "toolUseId": "1", "toolName": "Agent", "content": "ok"},
+        ]
+    )
+    assert report.compacted == 0
+    assert messages[4]["input"] == payload
+
+
+def test_compacted_tool_input_is_not_replayed_to_model() -> None:
+    from langchain_core.messages import AIMessage
+
+    from microcode.model.messages import to_langchain_messages
+
+    payload = {"path": "a.py", "content": "print(1)\n" * 400}
+    messages, report = compact_messages(
+        [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "old"},
+            {
+                "role": "assistant_tool_call",
+                "toolUseId": "1",
+                "toolName": "write_file",
+                "input": payload,
+            },
+            {"role": "tool_result", "toolUseId": "1", "toolName": "write_file", "content": "ok"},
+            {"role": "user", "content": "next"},
+        ]
+    )
+    assert report.compacted == 1
+    converted = to_langchain_messages(messages)
+    ai = next(message for message in converted if isinstance(message, AIMessage) and message.tool_calls)
+    assert ai.tool_calls[0]["args"] == {}
+    assert "_compacted" not in str(ai.tool_calls)
+
+
 def test_run_user_turn_compacts_before_model_sees_history(tmp_path: Path) -> None:
     blob = "q" * (SINGLE_RESULT_CHAR_LIMIT + 20)
     history = [
@@ -256,13 +304,14 @@ def test_repl_compact_command_persists(tmp_path: Path) -> None:
 
     stub = str(messages[3]["content"])
     assert stub.startswith(COMPACT_PREFIX)
-    assert "saved .microcode/tool-results/1.txt" in stub
+    relative_dir = Path(".microcode") / "sessions" / session.id / "tool-results"
+    assert f"saved {relative_dir.as_posix()}/1.txt" in stub
     loaded = store.load(session.id)
     assert str(loaded.messages[3]["content"]).startswith(COMPACT_PREFIX)
     assert loaded.checkpoint == []
     assert "chars:" in summarize_session(loaded)
     assert context_chars(loaded.messages) < len(blob)
-    spilled = tmp_path / RESULTS_DIR / "1.txt"
+    spilled = tmp_path / relative_dir / "1.txt"
     assert spilled.read_text(encoding="utf-8") == blob
 
 
@@ -270,7 +319,7 @@ def test_system_prompt_tells_model_to_reread_compacted_files(tmp_path: Path) -> 
     prompt = build_system_prompt("You are MicroCode.", str(tmp_path))
     assert COMPACT_HINT in prompt
     assert "read_file" in prompt
-    assert ".microcode/tool-results" in prompt
+    assert ".microcode/.../tool-results" in prompt
 
 
 def test_cleanup_keeps_referenced_spills(tmp_path: Path) -> None:

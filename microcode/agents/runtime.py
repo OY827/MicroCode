@@ -1,9 +1,21 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, Iterator
 
 _TURN: ContextVar[dict[str, Any] | None] = ContextVar("microcode_agent_turn", default=None)
+
+
+@contextmanager
+def turn_scope(**values: Any) -> Iterator[None]:
+    """Temporarily extend the current turn bindings, restoring the previous state."""
+
+    token = _TURN.set({**(_TURN.get() or {}), **values})
+    try:
+        yield
+    finally:
+        _TURN.reset(token)
 
 
 def bind_turn(**values: Any) -> None:

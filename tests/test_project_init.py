@@ -35,12 +35,10 @@ def test_run_init_writes_file_and_memory(tmp_path: Path) -> None:
     assert path.is_file()
     assert "How to test" in text
     assert "Do not touch" in path.read_text(encoding="utf-8")
-    notes = memory.manager.all_entries()
-    assert len(notes) == 1
-    assert "Project init" in notes[0].content
+    assert memory.note_count() == 0
     again = run_init(tmp_path, memory)
     assert "Wrote" in again
-    assert len(memory.manager.all_entries()) == 1
+    assert memory.note_count() == 0
 
 
 def test_system_prompt_includes_init_file(tmp_path: Path) -> None:

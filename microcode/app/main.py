@@ -9,7 +9,7 @@ from microcode.model.config import load_dotenv, load_model_config, resolve_proto
 from microcode.app.readiness import build_readiness_report
 from microcode.workspace.mcp import attach_mcp_tools, connect_mcp
 from microcode.memory.store import ProjectMemory, apply_system_message
-from microcode.memory.reranker import MemoryReranker
+from microcode.memory.updater import wait_for_updates
 from microcode.model.mock import MockModelAdapter
 from microcode.model.factory import apply_model_switch, create_model_adapter, model_label
 from microcode.session.permissions import PermissionStore
@@ -17,7 +17,8 @@ from microcode.agent.prompt import build_system_prompt
 from microcode.app.repl import apply_local_command, handle_local_command, run_repl, run_user_turn
 from microcode.commands import unknown_slash_command
 from microcode.session.store import SessionStore
-from microcode.memory.note import finish_session_memory
+from microcode.session.resume import resume_session
+from microcode.workspace.instructions import load_instructions
 from microcode.workspace.skills import discover_skills
 from microcode.session.todos import TodoStore
 from microcode.session.jobs import JobStore
@@ -215,9 +216,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     load_dotenv()
-    from microcode.memory.vector import configure_hf_proxy
-
-    configure_hf_proxy()
     if args.readiness or args.readiness_json:
         report = build_readiness_report()
         if args.readiness_json:
@@ -280,15 +278,28 @@ def main(argv: list[str] | None = None) -> int:
         else None,
         "on_event": _print_event,
     }
+    # Startup order: instruction cache -> memory indexes -> background cleanup -> prompt.
+    instructions = load_instructions(cwd)
+    memory = ProjectMemory(cwd)
+    memory_index = memory.index_text()
     store = SessionStore(cwd)
-    memory = ProjectMemory(cwd, reranker=MemoryReranker.from_model(model))
+    store.start_background_cleanup()
     permissions = PermissionStore.load(cwd)
     todos = TodoStore()
     jobs = JobStore()
-    system = build_system_prompt(SYSTEM_PROMPT, cwd, memory=memory, tools=tools)
-    notes = memory.read()
+    system = build_system_prompt(
+        SYSTEM_PROMPT,
+        cwd,
+        instructions=instructions,
+        memory=memory_index,
+        tools=tools,
+    )
+    notes = memory.note_count()
     if notes:
-        print(f"memory: loaded {len(notes)} chars from {memory.path}", file=sys.stderr)
+        print(
+            f"memory: loaded {notes} note(s) from {memory.project_dir}",
+            file=sys.stderr,
+        )
     if permissions.writes or permissions.commands:
         print(
             f"permissions: {len(permissions.writes)} writes, "
@@ -327,17 +338,21 @@ def _run_session(
 ) -> int:
     if args.resume is not None:
         try:
-            session = store.load(args.resume or None)
-        except FileNotFoundError as error:
+            resumed = resume_session(
+                store,
+                args.resume or None,
+                cwd=cwd,
+                model=model,
+                tools=tools,
+            )
+        except (FileNotFoundError, ValueError, OSError) as error:
             print(f"error: {error}", file=sys.stderr)
             return 2
-        print(f"session: resumed {session.id}", file=sys.stderr)
-        from microcode.session.graph_store import load_thread_messages
-
-        stored = load_thread_messages(cwd, session.id)
-        if stored:
-            session.messages = stored
-        messages = apply_system_message(list(session.messages), system)
+        session = resumed.session
+        print(resumed.resumed_notice, file=sys.stderr)
+        if resumed.pause_notice:
+            print(resumed.pause_notice, file=sys.stderr)
+        messages = apply_system_message(list(resumed.messages), system)
         session.messages = messages
         from microcode.skills.activation import bind_session_activation
 
@@ -444,7 +459,7 @@ def _run_session(
         if session is not None and store is not None:
             session.messages = list(messages)
             store.save(session)
-        print(finish_session_memory(memory, messages=messages, session=session), file=sys.stderr)
+        wait_for_updates(timeout=10.0)
         last = messages[-1]
         return 1 if last.get("role") != "assistant" else 0
 

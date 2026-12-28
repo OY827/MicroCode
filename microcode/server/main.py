@@ -25,9 +25,6 @@ def main(argv: list[str] | None = None) -> int:
         print("microcode-web listens on 127.0.0.1 only", file=sys.stderr)
         return 2
     load_dotenv()
-    from microcode.memory.vector import configure_hf_proxy
-
-    configure_hf_proxy()
     import uvicorn
 
     uvicorn.run(

@@ -262,11 +262,10 @@ def _transcript(prompt: str) -> list[dict]:
 
 def _memory(scene: Scene):
     from microcode.memory.store import ProjectMemory
-    from microcode.memory.vector import DenseVectorStore
 
     home = scene.home or (scene.workspace / "_memory_home")
     home.mkdir(parents=True, exist_ok=True)
-    return ProjectMemory(scene.workspace, home=home, dense=DenseVectorStore(load_default=False))
+    return ProjectMemory(scene.workspace, home=home)
 
 
 def _save_session(scene: Scene, messages: list[dict]):
@@ -338,10 +337,8 @@ def _seed_paused_read(scene: Scene, messages: list[dict]) -> None:
 
 
 def _note_present(scene: Scene) -> bool:
-    path = scene.workspace / ".microcode" / "memory.json"
-    if not path.is_file():
-        return False
-    return scene.task.prompt in path.read_text(encoding="utf-8")
+    memory = _memory(scene)
+    return any(scene.task.prompt in note.content for note in memory.list_notes("project"))
 
 
 def _pending_read_kept(scene: Scene) -> bool:
@@ -403,7 +400,13 @@ def prepare_scene(task: Task, workspace: Path, condition: str) -> Scene:
             raise RuntimeError("regressed file matches the checkpoint")
         rewind_writes(session=session, store=store, cwd=str(workspace))
     if "memory" in kept:
-        _memory(scene).append(task.prompt)
+        _memory(scene).create_note(
+            "project",
+            "project_knowledge",
+            "Task memory",
+            task.prompt,
+            task.prompt,
+        )
     if "transcript" not in kept:
         session.messages = []
         store.save(session)
@@ -429,7 +432,8 @@ def messages_for_continuation(scene: Scene) -> list[dict]:
         messages = []
     system_text = EVAL_SYSTEM
     if "memory" in scene.kept:
-        system_text = _memory(scene).inject(EVAL_SYSTEM, query=scene.task.prompt)
+        index = _memory(scene).index_text()
+        system_text = f"{EVAL_SYSTEM}\n\n{index}" if index else EVAL_SYSTEM
     system = {"role": "system", "content": system_text}
     if messages and messages[0].get("role") == "system":
         messages[0] = system

@@ -523,7 +523,13 @@ def test_recovery_marks_truncated_file_content() -> None:
 def test_prompt_still_injects_memory_init_skills_and_mcp(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("MICROCODE_HOME", str(tmp_path / "user-home"))
     memory = ProjectMemory(tmp_path)
-    memory.append("Use pytest")
+    memory.create_note(
+        "project",
+        "project_knowledge",
+        "Use pytest",
+        "Run unit tests with pytest",
+        "Use pytest.",
+    )
     init_path = tmp_path / INIT_RELATIVE
     init_path.parent.mkdir(parents=True, exist_ok=True)
     init_path.write_text("# Project conventions\n\nHow to test\npytest\n", encoding="utf-8")

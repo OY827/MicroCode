@@ -106,7 +106,7 @@ class Turn:
     # Model turns rewrite the history, so the browser reloads it on done.
     # Slash commands only add ephemeral output; reloading would erase it.
     reload_messages: bool = True
-    # Local commands that also mutate history (/compact, /init, /memory add)
+    # Local commands that also mutate history (/compact, /init)
     # emit a summary token that is not stored in messages. Keep the event log
     # so that summary stays visible after the message list is refreshed.
     keep_events: bool = False

@@ -96,6 +96,8 @@ def run_graph_turn(
     compact_breaker: CompactBreaker | None = None,
     nested: bool = False,
     tool_cwd: str | None = None,
+    on_message_append: Callable[[list[ChatMessage]], None] | None = None,
+    on_message_replace: Callable[[list[ChatMessage]], None] | None = None,
 ) -> list[ChatMessage]:
     """One user turn on a LangGraph. Nodes return only new messages.
 
@@ -137,6 +139,8 @@ def run_graph_turn(
             recovery_state=recovery_state,
             compact_breaker=compact_breaker,
             nested=nested,
+            on_message_append=on_message_append,
+            on_message_replace=on_message_replace,
         )
     )
 
@@ -175,6 +179,8 @@ async def arun_graph_turn(
     compact_breaker: CompactBreaker | None = None,
     nested: bool = False,
     tool_cwd: str | None = None,
+    on_message_append: Callable[[list[ChatMessage]], None] | None = None,
+    on_message_replace: Callable[[list[ChatMessage]], None] | None = None,
 ) -> list[ChatMessage]:
     """Async default-graph turn. CLI / TUI keep calling the sync wrapper."""
 
@@ -208,6 +214,8 @@ async def arun_graph_turn(
         replacement_state=replacement_state,
         recovery_state=recovery_state,
         compact_breaker=compact_breaker,
+        on_message_append=on_message_append,
+        on_message_replace=on_message_replace,
     )
     user_text = _last_user_text(messages)
     if user_text:
@@ -406,6 +414,8 @@ def compile_turn_graph(
     recovery_state: RecoveryState | None = None,
     compact_breaker: CompactBreaker | None = None,
     tool_cwd: str | None = None,
+    on_message_append: Callable[[list[ChatMessage]], None] | None = None,
+    on_message_replace: Callable[[list[ChatMessage]], None] | None = None,
 ):
     """Compile the model/tool graph. Sub-agents invoke their own copy."""
 
@@ -431,6 +441,34 @@ def compile_turn_graph(
         if detail:
             payload["detail"] = detail
         emit(payload)
+
+    def persist_append(delta: list[ChatMessage]) -> None:
+        if on_message_append and delta:
+            try:
+                on_message_append(list(delta))
+            except Exception:  # noqa: BLE001 - storage failures must not break a turn
+                pass
+
+    def persist_replace(full: list[ChatMessage]) -> None:
+        if on_message_replace:
+            try:
+                on_message_replace(list(full))
+            except Exception:  # noqa: BLE001
+                pass
+
+    def message_update(
+        delta: list[ChatMessage],
+        *,
+        full: list[ChatMessage] | None = None,
+        step: int,
+        route: str,
+        pending: list | None = None,
+    ) -> dict[str, Any]:
+        if full is not None:
+            persist_replace(full)
+        else:
+            persist_append(delta)
+        return _message_update(delta, full=full, step=step, route=route, pending=pending)
 
     resolved_tool_cwd = tool_cwd or cwd
 
@@ -479,8 +517,10 @@ def compile_turn_graph(
                 on_assistant_message(fallback)
             emit({"type": "final", "text": fallback})
             emit_stop("max_steps")
+            fallback_delta = [{"role": "assistant", "content": fallback}]
+            persist_append(fallback_delta)
             return {
-                "messages": to_langchain_messages([{"role": "assistant", "content": fallback}]),
+                "messages": to_langchain_messages(fallback_delta),
                 "step": step,
                 "pending": [],
                 "route": "end",
@@ -496,7 +536,7 @@ def compile_turn_graph(
                 tape=tape,
             )
             emit_stop("cancelled")
-            return _message_update(updated[start:], step=step + 1, route="end")
+            return message_update(updated[start:], step=step + 1, route="end")
         compacted, report = compact_turn_messages(
             current,
             max_chars=max_chars,
@@ -579,7 +619,7 @@ def compile_turn_graph(
                     tape=tape,
                 )
                 emit_stop("cancelled")
-                return _message_update(updated[start:], full=updated if replaced else None, step=step + 1, route="end")
+                return message_update(updated[start:], full=updated if replaced else None, step=step + 1, route="end")
             except Exception as error:  # noqa: BLE001
                 if not overflow_retried and is_context_overflow_error(error):
                     compacted, report = compact_turn_messages(
@@ -615,7 +655,7 @@ def compile_turn_graph(
                 emit_stop("error", detail=type(error).__name__)
                 delta = [{"role": "assistant", "content": fallback}]
                 full = [*compacted, *delta] if replaced else None
-                return _message_update(delta, full=full, step=step + 1, route="end")
+                return message_update(delta, full=full, step=step + 1, route="end")
 
         shown_thinking = thinking_text(next_step.thinking)
         if shown_thinking and not box["thinking_streamed"]:
@@ -633,7 +673,7 @@ def compile_turn_graph(
             emit_stop(next_step.stop_reason or "no_tool_calls")
             delta = [assistant_transcript(next_step.content, next_step.thinking)]
             full = [*compacted, *delta] if replaced else None
-            return _message_update(delta, full=full, step=step + 1, route="end")
+            return message_update(delta, full=full, step=step + 1, route="end")
 
         calls = calls_carrying_thinking(next_step.calls, next_step.thinking)
         if cancel is not None and cancel.is_cancelled():
@@ -644,9 +684,10 @@ def compile_turn_graph(
                 tape=tape,
             )
             emit_stop("cancelled")
-            return _message_update(updated, step=step + 1, route="end", pending=[])
+            return message_update(updated, step=step + 1, route="end", pending=[])
         batch = list(calls) if _should_split_batch(calls) else []
         if replaced:
+            persist_replace(compacted)
             return {
                 "messages": _replace_messages(compacted),
                 "step": step + 1,
@@ -674,7 +715,7 @@ def compile_turn_graph(
 
         pending = list(state["pending"])
         if not pending:
-            return _message_update([], step=state["step"], route="model", pending=[])
+            return message_update([], step=state["step"], route="model", pending=[])
         call = pending[0]
         rest = pending[1:]
         started = time.perf_counter()
@@ -686,7 +727,7 @@ def compile_turn_graph(
                 tape=tape,
             )
             emit_stop("cancelled")
-            return _message_update(updated, step=state["step"], route="end", pending=[])
+            return message_update(updated, step=state["step"], route="end", pending=[])
         emit({"type": "tool_start", "name": call["toolName"], "input": call["input"]})
         if on_tool_start:
             on_tool_start(call["toolName"], call["input"])
@@ -756,7 +797,7 @@ def compile_turn_graph(
                 tape=tape,
             )
             emit_stop("cancelled")
-            return _message_update(updated, step=state["step"], route="end", pending=[])
+            return message_update(updated, step=state["step"], route="end", pending=[])
         except Exception as error:
             fire("error", cwd=cwd, error=str(error), tool_name=call["toolName"])
             result = ToolResult(ok=False, output=f"{call['toolName']} error: {error}")
@@ -796,7 +837,7 @@ def compile_turn_graph(
     def _after_serial_call(state: TurnState, call: ToolCall, result: ToolResult, rest: list) -> dict[str, Any]:
         batch = list(state.get("batch") or [])
         if not batch:
-            return _message_update(
+            return message_update(
                 _tool_messages(call, result),
                 step=state["step"],
                 route="tools" if rest else "model",
@@ -820,8 +861,10 @@ def compile_turn_graph(
                 "step": state["step"],
                 "route": "tools",
             }
+        held_messages = _held_messages(batch, held)
+        persist_append(held_messages)
         return {
-            "messages": to_langchain_messages(_held_messages(batch, held)),
+            "messages": to_langchain_messages(held_messages),
             "pending": [],
             "held": [],
             "batch": [],
@@ -955,6 +998,7 @@ def compile_turn_graph(
             )
             delta = updated
             emit_stop("cancelled")
+            persist_append(delta)
             return {
                 "messages": to_langchain_messages(delta),
                 "outputs": None,
@@ -976,6 +1020,7 @@ def compile_turn_graph(
                     "route": "tools",
                 }
             delta = _held_messages(batch, packed)
+        persist_append(delta)
         return {
             "messages": to_langchain_messages(delta),
             "outputs": None,

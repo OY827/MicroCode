@@ -19,13 +19,34 @@ HEAD_CHARS = 200
 TAIL_CHARS = 200
 COMPACT_PREFIX = "[compacted]"
 RESULTS_DIR = Path(".microcode") / "tool-results"
+SESSIONS_RESULTS_DIR = Path(".microcode") / "sessions"
 _SAFE_NAME = re.compile(r"[^a-zA-Z0-9._-]+")
-_SAVED_PATH = re.compile(r"saved\s+(\.microcode/tool-results/[^\s|]+)")
+_SAVED_PATH = re.compile(
+    r"saved\s+(\.microcode/(?:sessions/[^/\s]+/)?tool-results/[^\s|]+)"
+)
+_SPILL_PATH_RE = re.compile(
+    r"\.microcode/(?:sessions/[^/\s]+/)?tool-results/[^\s|]+"
+)
 COMPACT_HINT = (
     "If you see a tool result starting with [compacted] that includes "
-    "'saved .microcode/tool-results/...', call read_file on that saved path "
+    "'saved .microcode/.../tool-results/...', call read_file on that saved path "
     "to recover the full text. The stub is only a pointer, not the original output."
 )
+
+
+def results_dir(*, session_id: str = "") -> Path:
+    """Session-scoped spill directory during a turn, legacy path in unit calls."""
+
+    if not session_id:
+        try:
+            from microcode.agents.runtime import current_turn
+
+            session_id = str(current_turn().get("session_id") or "")
+        except Exception:  # noqa: BLE001
+            session_id = ""
+    if session_id and "/" not in session_id and "\\" not in session_id and ".." not in session_id:
+        return SESSIONS_RESULTS_DIR / session_id / "tool-results"
+    return RESULTS_DIR
 KEEP_RECENT_TOKENS = 10_000
 MIN_KEEP_MESSAGES = 5
 KEEP_MAX_TOKENS = 40_000
@@ -307,7 +328,8 @@ def compact_context(
         cwd=cwd,
         state=replacement_state,
     )
-    compacted += _trim_oversized_tool_calls(current)
+    protect_from = _recent_start_index(current, keep_recent_turns)
+    compacted += _trim_oversized_tool_calls(current, protect_from=protect_from)
 
     layer = "layer1"
     notice = ""
@@ -456,7 +478,7 @@ def persist_tool_result(tool_use_id: str, content: str, cwd: str | None) -> str 
 
     if not cwd:
         return None
-    relative = RESULTS_DIR / f"{_safe_tool_id(tool_use_id)}.txt"
+    relative = results_dir() / f"{_safe_tool_id(tool_use_id)}.txt"
     target = Path(cwd) / relative
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -488,7 +510,8 @@ def cleanup_tool_results(
     del keep_days, keep_latest
     if not cwd or messages is None:
         return 0
-    folder = Path(cwd) / RESULTS_DIR
+    relative_dir = results_dir()
+    folder = Path(cwd) / relative_dir
     if not folder.is_dir():
         return 0
     referenced = _referenced_spill_names(messages, extra_texts or [])
@@ -498,7 +521,7 @@ def cleanup_tool_results(
     except OSError:
         return 0
     for path in files:
-        relative = (RESULTS_DIR / path.name).as_posix()
+        relative = (relative_dir / path.name).as_posix()
         if path.name in referenced or relative in referenced:
             continue
         try:
@@ -534,9 +557,16 @@ def _replace_tool_result(message: ChatMessage, *, cwd: str | None) -> tuple[str,
     return f"{prefix}: {preview}", False, None
 
 
-def _trim_oversized_tool_calls(messages: list[ChatMessage]) -> int:
+def _trim_oversized_tool_calls(
+    messages: list[ChatMessage],
+    *,
+    protect_from: int | None = None,
+) -> int:
     compacted = 0
+    protected = len(messages) if protect_from is None else max(0, protect_from)
     for index, message in enumerate(messages):
+        if index >= protected:
+            break
         if message.get("role") != "assistant_tool_call":
             continue
         next_message = _compact_tool_call(message)
@@ -631,8 +661,9 @@ def _referenced_spill_names(messages: list[ChatMessage], extra_texts: list[str])
             relative = match.group(1).replace("\\", "/")
             referenced.add(relative)
             referenced.add(Path(relative).name)
-        if ".microcode/tool-results/" in blob.replace("\\", "/"):
-            for token in re.findall(r"\.microcode/tool-results/[^\s|]+", blob.replace("\\", "/")):
+        normalized = blob.replace("\\", "/")
+        if "tool-results/" in normalized and ".microcode/" in normalized:
+            for token in _SPILL_PATH_RE.findall(normalized):
                 referenced.add(token)
                 referenced.add(Path(token).name)
     return referenced

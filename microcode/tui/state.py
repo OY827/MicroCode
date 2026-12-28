@@ -1,17 +1,31 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Callable, Literal
 
 from microcode.session.jobs import JobStore
 from microcode.memory.store import ProjectMemory
 from microcode.session.permissions import PermissionStore
-from microcode.session.store import Session, SessionStore
+from microcode.session.store import Session, SessionStore, SessionSummary
 from microcode.session.todos import TodoStore
 from microcode.tools.registry import ToolRegistry
 from microcode.tui.types import TranscriptEntry
 from microcode.types import ChatMessage, ModelAdapter
 from microcode.model.usage import UsageLedger
+
+
+class SessionState(str, Enum):
+    IDLE = "IDLE"
+    RUNNING = "RUNNING"
+    RESUMING = "RESUMING"
+
+
+def filtered_resume_sessions(state: "ScreenState") -> list[SessionSummary]:
+    query = str(state.resume_query or "").strip()
+    if not query:
+        return list(state.resume_sessions)
+    return [session for session in state.resume_sessions if session.matches(query)]
 
 
 @dataclass
@@ -57,6 +71,12 @@ class ScreenState:
     next_entry_id: int = 1
     pending: PendingPrompt | None = None
     is_busy: bool = False
+    session_state: SessionState = SessionState.IDLE
+    resume_query: str = ""
+    resume_sessions: list[SessionSummary] = field(default_factory=list)
+    resume_selected: int = 0
+    resume_loading: bool = False
+    resume_notice: str = ""
     stream_entry_id: int | None = None
     agent_done: bool = False
     agent_error: str | None = None

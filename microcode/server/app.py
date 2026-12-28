@@ -22,6 +22,8 @@ from microcode.session.graph_store import delete_graph_thread
 from microcode.session.jobs import JobStore
 from microcode.session.permissions import PermissionStore
 from microcode.session.store import SessionStore
+from microcode.session.resume import resume_session
+from microcode.workspace.instructions import load_instructions
 from microcode.session.todos import TodoStore
 from microcode.commands import default_registry
 from microcode.workspace.mcp import connect_mcp, load_mcp_servers
@@ -134,6 +136,11 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.loop = asyncio.get_running_loop()
+        # Startup order: instruction cache -> memory indexes -> background cleanup.
+        app.state.instructions = load_instructions(root)
+        memory = app.state.memory
+        app.state.memory_index = memory.index_text() if memory is not None else ""
+        SessionStore(root).start_background_cleanup()
         bundle = connect_mcp(root)
         app.state.mcp = bundle
         app.state.mcp_status = bundle.format_status()
@@ -163,7 +170,9 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
     app.state.permissions = PermissionStore.load(root)
     app.state.todos = TodoStore()
     app.state.jobs = JobStore()
-    app.state.memory = ProjectMemory(root, home=root)
+    app.state.instructions = ""
+    app.state.memory_index = ""
+    app.state.memory = ProjectMemory(root)
     app.state.mcp = None
     app.state.mcp_status = _mcp_status(root)
     # ToolSearch discoveries persist for the life of this server process, not
@@ -276,7 +285,16 @@ def create_app(cwd: str, *, mock: bool = False) -> FastAPI:
                 content={"error": f"Session not found: {session_id}"},
             )
         # A browser that reloaded mid-turn uses this to re-attach to the wait.
+        # Do not run restore side effects while a turn is still writing rows.
         turn = active_turn_for(session.id)
+        if turn is None:
+            # Restoring uses SQLite as the source of truth, then precompacts/pauses.
+            try:
+                resumed = resume_session(store, session, cwd=root)
+                session = resumed.session
+            except Exception:  # noqa: BLE001 - keep the plain SQLite view readable
+                pass
+            turn = active_turn_for(session.id)
         runtime = turn.public_status() if turn is not None else None
         payload = public_session(session, include_messages=True, runtime=runtime)
         if turn is not None:
