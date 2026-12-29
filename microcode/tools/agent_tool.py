@@ -35,6 +35,16 @@ def _run(input_data: dict, context) -> ToolResult:
     return run_agent_tool(input_data, context)
 
 
+def _is_concurrency_safe(input_data: dict) -> bool:
+    from microcode.agents.models import PLAN_ONLY_AGENT_TYPES, normalize_agent_type
+
+    payload = input_data if isinstance(input_data, dict) else {}
+    if payload.get("run_in_background"):
+        return False
+    agent_type = normalize_agent_type(str(payload.get("subagent_type") or ""))
+    return agent_type in PLAN_ONLY_AGENT_TYPES
+
+
 def refresh_agent_tool(registry, cwd: str | None) -> None:
     """Reload Agent schema so subagent_type enum follows the current workspace."""
 
@@ -82,4 +92,5 @@ def make_agent_tool(cwd: str | None = None):
         input_schema=schema,
         validator=_validate,
         run=_run,
+        is_concurrency_safe=_is_concurrency_safe,
     )

@@ -101,4 +101,5 @@ grep_files_tool = make_tool(
     },
     validator=_validate,
     run=_run,
+    is_concurrency_safe=lambda _input: True,
 )

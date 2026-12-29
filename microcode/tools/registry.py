@@ -259,6 +259,13 @@ class ToolContext:
 
 Validator = Callable[[Any], Any]
 Runner = Callable[[Any, ToolContext], ToolResult]
+ConcurrencyPredicate = Callable[[Any], bool]
+
+
+def _not_concurrency_safe(_input: Any) -> bool:
+    """Default declaration: tools are serial unless they opt in."""
+
+    return False
 
 
 @dataclass(slots=True)
@@ -270,6 +277,11 @@ class ToolDefinition:
     input_schema: dict[str, Any]
     validator: Validator
     run: Runner
+    is_concurrency_safe: ConcurrencyPredicate = _not_concurrency_safe
+
+    def __post_init__(self) -> None:
+        if not callable(self.is_concurrency_safe):
+            self.is_concurrency_safe = _not_concurrency_safe
 
 
 def make_tool(
@@ -279,6 +291,7 @@ def make_tool(
     input_schema: dict[str, Any],
     validator: Validator,
     run: Runner,
+    is_concurrency_safe: ConcurrencyPredicate | None = None,
 ) -> ToolDefinition:
     """Build one built-in Tool from the existing validate/run pair."""
 
@@ -288,6 +301,7 @@ def make_tool(
         input_schema=input_schema,
         validator=validator,
         run=run,
+        is_concurrency_safe=is_concurrency_safe or _not_concurrency_safe,
     )
 
 
@@ -554,7 +568,18 @@ def tool_to_langchain(tool_impl: Any):
     runner.__name__ = tool_impl.name
     runner.__doc__ = tool_impl.description
     schema = tool_impl.input_schema or {"type": "object", "properties": {}}
-    return tool(tool_impl.name, args_schema=schema, description=tool_impl.description)(runner)
+    wrapped = tool(tool_impl.name, args_schema=schema, description=tool_impl.description)(runner)
+    predicate = getattr(tool_impl, "is_concurrency_safe", None)
+    if not callable(predicate):
+        predicate = getattr(tool_impl, "_microcode_is_concurrency_safe", None)
+    if not callable(predicate):
+        predicate = _not_concurrency_safe
+    for attribute in ("_microcode_is_concurrency_safe", "is_concurrency_safe"):
+        try:
+            setattr(wrapped, attribute, predicate)
+        except Exception:  # noqa: BLE001 - fall back to default False when the adapter is immutable
+            pass
+    return wrapped
 
 
 class ToolRegistry:
@@ -641,6 +666,25 @@ class ToolRegistry:
         if self._coordinator_hides(name):
             return None
         return self._tools.get(name)
+
+    def is_concurrency_safe(self, name: str, input_data: Any = None) -> bool:
+        """Return the tool's concurrency declaration for one call. Unknown tools are unsafe."""
+
+        if name == "Agent":
+            self._refresh_agent_schema()
+        tool = self._tools.get(name)
+        if tool is None:
+            return False
+        predicate = getattr(tool, "_microcode_is_concurrency_safe", None)
+        if not callable(predicate):
+            predicate = getattr(tool, "is_concurrency_safe", None)
+        if not callable(predicate):
+            return False
+        payload = input_data if isinstance(input_data, dict) else {}
+        try:
+            return bool(predicate(payload))
+        except Exception:  # noqa: BLE001 - a broken declaration stays serial
+            return False
 
     def node(self) -> Any:
         """LangGraph node that executes this registry and injects ToolRuntime."""

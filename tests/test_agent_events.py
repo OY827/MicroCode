@@ -363,7 +363,13 @@ def _duration_registry(*definitions: ToolDefinition) -> ToolRegistry:
     return ToolRegistry(list(definitions))
 
 
-def _timed_tool(name: str, *, delay: float = 0.04, error: bool = False) -> ToolDefinition:
+def _timed_tool(
+    name: str,
+    *,
+    delay: float = 0.04,
+    error: bool = False,
+    concurrency_safe: bool = False,
+) -> ToolDefinition:
     def run(_input, _context) -> ToolResult:
         time.sleep(delay)
         if error:
@@ -376,6 +382,7 @@ def _timed_tool(name: str, *, delay: float = 0.04, error: bool = False) -> ToolD
         input_schema={"type": "object", "properties": {}},
         validator=lambda value: value,
         run=run,
+        is_concurrency_safe=(lambda _input: True) if concurrency_safe else (lambda _input: False),
     )
 
 
@@ -448,7 +455,10 @@ def test_parallel_tool_results_include_real_duration_ms() -> None:
             AgentStep(type="assistant", content="done"),
         ]
     )
-    tools = _duration_registry(_timed_tool("list_files", delay=0.05), _timed_tool("read_file", delay=0.05))
+    tools = _duration_registry(
+        _timed_tool("list_files", delay=0.05, concurrency_safe=True),
+        _timed_tool("read_file", delay=0.05, concurrency_safe=True),
+    )
     _messages, events = _collect(model, tools=tools)
     results = [item for item in events if item["type"] == "tool_result"]
     assert [item["name"] for item in results] == ["list_files", "read_file"]

@@ -118,7 +118,7 @@
 - [x] 2.3 新增 `microcode/agent/date_context.py`，提供纯函数将 `Current date: YYYY-MM-DD (Weekday)` 追加到请求副本最后一条 `user` 消息末尾：支持固定日期注入以便测试，无 `user` 消息原样返回，不原地修改输入列表或消息字典。在 `microcode/agent/graph.py` 的 `model_node` 与 `microcode/agent/loop.py` 的模型调用前（`messages_with_hook_prompts` 之后）接入。测试：`tests/test_prompt_context.py` 覆盖固定日期、跨天仅请求副本日期变化且系统提示逐字节不变、两引擎结果一致、无 `user` 消息路径，以及历史/SQLite/tape/事件/UI 仍为原始文本且系统提示不含日期。
 - [x] 2.4 适配现有精确断言模型请求文本的测试：更新 `tests/test_repl.py` 与 `tests/test_tui.py` 的 `RecordingModel` 断言（原始用户文本仍为前缀，请求副本含日期格式），保持持久化消息内容的原文断言；更新 `tests/test_instructions.py` 的模块顺序/优先级约束覆盖 `environment` 与 `plan-mode`。测试：`tests/test_repl.py`、`tests/test_tui.py`、`tests/test_instructions.py`。
 
-### [ ] 3.0 工具并发安全声明与有序并发分批
+### [x] 3.0 工具并发安全声明与有序并发分批
 
 #### 3.0 Proof Artifact(s)
 
@@ -130,10 +130,10 @@
 
 #### 3.0 Tasks
 
-- [ ] 3.1 在 `microcode/tools/registry.py` 为 `ToolDefinition` / `make_tool` 增加 `is_concurrency_safe(input_data) -> bool` 声明（未声明时返回 `False`），在 `tool_to_langchain` 与 `ToolRegistry` 中保留原声明并提供 `ToolRegistry.is_concurrency_safe(name, input_data)` 统一查询；未知工具、MCP 工具、`Bash`、`git` 与未声明工具默认不安全。在 `list_files.py`、`file_tree.py`、`read_file.py`、`grep_files.py`、`code_nav.py`（`find_symbols` / `find_references`）、`tool_search.py`（`ToolSearch`）声明并发安全；在 `agent_tool.py` 仅对非后台且 `subagent_type` 属于 `PLAN_ONLY_AGENT_TYPES` 的 `Agent` 调用声明安全；不改变 `READ_ONLY_TOOLS` 语义与其它引用处。测试：`tests/test_tool_scheduling.py` 覆盖所有只读工具、`Agent` 探索/规划/通用/后台、未知工具、`Bash`、`git` 与 MCP 默认值。
-- [ ] 3.2 新增 `microcode/agent/scheduling.py`，实现纯函数 `plan_tool_batches(calls, is_safe)`：按模型返回顺序线性扫描，相邻并发安全调用合并为同一批，每个不安全调用单独成批，批次与批内顺序均与调用顺序一致；提供基于 `ToolRegistry` 与 `ToolCall` 的谓词适配。测试：`tests/test_tool_scheduling.py` 覆盖 `[Read, Read, Edit, Read, Read]`、`[Read, Edit, Read]`、空列表、单调用、全安全、全不安全与 Agent 条件安全的分批结果。
-- [ ] 3.3 重构 `microcode/agent/graph.py` 的有序批次调度：`TurnState` 增加有序批次队列及当前批状态，`_resume_payload`、初始输入与检查点恢复字段同步初始化/保留；`model_node` 产出调用后计算批次并只调度第一批；`after_model` 仅在当前批为至少 2 个并发安全调用时用 `Send("run_tool", ...)` 并行扇出，否则路由串行 `tool_node`；`tool_node` 与 `join_tools` 完成当前批后调度下一批，全部批次完成才返回 `model`；移除“混合批次把读调用提前并行”的旧策略，并核对/调整图递归上限使多批合法调用不提前触发限制且 `max_steps` 仍按模型轮次计数。测试：`tests/test_tool_batch.py` 覆盖 `[Read, Edit, Read]` 严格顺序、`[Read, Edit, Read, Read]` 的写后并行、三只读并发与按序写回、模型仅在全部批次后调用一次、多批不触发递归上限、`max_steps` 语义不变。
-- [ ] 3.4 适配与补充边界回归测试：在 `tests/test_tool_batch.py`、`tests/test_lc_graph.py` 中让测试工具显式声明并发安全，重写旧的“读先写后”混合批次断言为严格有序批次；补充并行批内/批间中断时结果按调用顺序输出且后续批次不执行、`plan_only=True` 多批调用按序拦截、未知工具与异常作为单调用批次按序处理；确认同步 `loop` 引擎保持模型顺序串行执行（可按需复用 `is_safe`，不引入并行）；运行 `tests/test_async_graph.py`、`tests/test_lc_graph.py`、`tests/test_plan_only.py` 回归；同步 `README.md` 中工具并行说明。测试：上述测试文件与 `README.md` diff。
+- [x] 3.1 在 `microcode/tools/registry.py` 为 `ToolDefinition` / `make_tool` 增加 `is_concurrency_safe(input_data) -> bool` 声明（未声明时返回 `False`），在 `tool_to_langchain` 与 `ToolRegistry` 中保留原声明并提供 `ToolRegistry.is_concurrency_safe(name, input_data)` 统一查询；未知工具、MCP 工具、`Bash`、`git` 与未声明工具默认不安全。在 `list_files.py`、`file_tree.py`、`read_file.py`、`grep_files.py`、`code_nav.py`（`find_symbols` / `find_references`）、`tool_search.py`（`ToolSearch`）声明并发安全；在 `agent_tool.py` 仅对非后台且 `subagent_type` 属于 `PLAN_ONLY_AGENT_TYPES` 的 `Agent` 调用声明安全；不改变 `READ_ONLY_TOOLS` 语义与其它引用处。测试：`tests/test_tool_scheduling.py` 覆盖所有只读工具、`Agent` 探索/规划/通用/后台、未知工具、`Bash`、`git` 与 MCP 默认值。
+- [x] 3.2 新增 `microcode/agent/scheduling.py`，实现纯函数 `plan_tool_batches(calls, is_safe)`：按模型返回顺序线性扫描，相邻并发安全调用合并为同一批，每个不安全调用单独成批，批次与批内顺序均与调用顺序一致；提供基于 `ToolRegistry` 与 `ToolCall` 的谓词适配。测试：`tests/test_tool_scheduling.py` 覆盖 `[Read, Read, Edit, Read, Read]`、`[Read, Edit, Read]`、空列表、单调用、全安全、全不安全与 Agent 条件安全的分批结果。
+- [x] 3.3 重构 `microcode/agent/graph.py` 的有序批次调度：`TurnState` 增加有序批次队列及当前批状态，`_resume_payload`、初始输入与检查点恢复字段同步初始化/保留；`model_node` 产出调用后计算批次并只调度第一批；`after_model` 仅在当前批为至少 2 个并发安全调用时用 `Send("run_tool", ...)` 并行扇出，否则路由串行 `tool_node`；`tool_node` 与 `join_tools` 完成当前批后调度下一批，全部批次完成才返回 `model`；移除“混合批次把读调用提前并行”的旧策略，并核对/调整图递归上限使多批合法调用不提前触发限制且 `max_steps` 仍按模型轮次计数。测试：`tests/test_tool_batch.py` 覆盖 `[Read, Edit, Read]` 严格顺序、`[Read, Edit, Read, Read]` 的写后并行、三只读并发与按序写回、模型仅在全部批次后调用一次、多批不触发递归上限、`max_steps` 语义不变。
+- [x] 3.4 适配与补充边界回归测试：在 `tests/test_tool_batch.py`、`tests/test_lc_graph.py` 中让测试工具显式声明并发安全，重写旧的“读先写后”混合批次断言为严格有序批次；补充并行批内/批间中断时结果按调用顺序输出且后续批次不执行、`plan_only=True` 多批调用按序拦截、未知工具与异常作为单调用批次按序处理；确认同步 `loop` 引擎保持模型顺序串行执行（可按需复用 `is_safe`，不引入并行）；运行 `tests/test_async_graph.py`、`tests/test_lc_graph.py`、`tests/test_plan_only.py` 回归；同步 `README.md` 中工具并行说明。测试：上述测试文件与 `README.md` diff。
 
 ### [ ] 4.0 异常调用检测、`loop_detected` 停止与文档回归
 

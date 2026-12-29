@@ -75,4 +75,5 @@ def make_tool_search(catalog: McpCatalog, registry: Any):
         },
         validator=_validate,
         run=_run,
+        is_concurrency_safe=lambda _input: True,
     )

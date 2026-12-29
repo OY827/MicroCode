@@ -205,6 +205,7 @@ find_symbols_tool = make_tool(
     },
     validator=_validate_find_symbols,
     run=_run_find_symbols,
+    is_concurrency_safe=lambda _input: True,
 )
 find_references_tool = make_tool(
     name="find_references",
@@ -224,4 +225,5 @@ find_references_tool = make_tool(
     },
     validator=_validate_find_references,
     run=_run_find_references,
+    is_concurrency_safe=lambda _input: True,
 )

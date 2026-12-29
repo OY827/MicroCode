@@ -156,7 +156,7 @@ def test_graph_streams_like_the_loop() -> None:
     assert graph_printed == loop_printed == []
 
 
-def _timed_tool(name: str, marks: dict) -> ToolDefinition:
+def _timed_tool(name: str, marks: dict, *, concurrency_safe: bool = False) -> ToolDefinition:
     def run(_input, _context) -> ToolResult:
         marks.setdefault(name, {})["start"] = time.perf_counter()
         time.sleep(0.15)
@@ -169,12 +169,15 @@ def _timed_tool(name: str, marks: dict) -> ToolDefinition:
         input_schema={"type": "object", "properties": {}},
         validator=lambda value: value,
         run=run,
+        is_concurrency_safe=(lambda _input: True) if concurrency_safe else (lambda _input: False),
     )
 
 
 def test_read_only_tools_run_in_parallel_and_keep_call_order() -> None:
     marks: dict = {}
-    tools = ToolRegistry([_timed_tool("list_files", marks), _timed_tool("read_file", marks)])
+    tools = ToolRegistry(
+        [_timed_tool("list_files", marks, concurrency_safe=True), _timed_tool("read_file", marks, concurrency_safe=True)]
+    )
     model = ScriptedChatModel(
         replies=[
             AIMessage(
@@ -214,6 +217,7 @@ def test_parallel_interrupt_keeps_the_sibling_and_ends_the_turn() -> None:
                 input_schema={"type": "object", "properties": {}},
                 validator=lambda value: value,
                 run=listed,
+                is_concurrency_safe=lambda _input: True,
             ),
             ToolDefinition(
                 name="read_file",
@@ -221,6 +225,7 @@ def test_parallel_interrupt_keeps_the_sibling_and_ends_the_turn() -> None:
                 input_schema={"type": "object", "properties": {}},
                 validator=lambda value: value,
                 run=stopped,
+                is_concurrency_safe=lambda _input: True,
             ),
         ]
     )
@@ -288,7 +293,7 @@ def test_a_tool_round_keeps_thinking_for_the_next_model_call() -> None:
 
 def test_a_write_keeps_the_batch_serial() -> None:
     marks: dict = {}
-    tools = ToolRegistry([_timed_tool("list_files", marks), _timed_tool("echo", marks)])
+    tools = ToolRegistry([_timed_tool("list_files", marks, concurrency_safe=True), _timed_tool("echo", marks)])
     model = ScriptedChatModel(
         replies=[
             AIMessage(
