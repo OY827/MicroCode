@@ -15,6 +15,7 @@ from microcode.agent.compact import (
     is_context_overflow_error,
 )
 from microcode.context.manager import resolve_compact_runtime
+from microcode.agent.date_context import with_current_date
 from microcode.agent.tape import TurnTape, elapsed_ms
 from microcode.model.factory import model_label
 from microcode.hooks.invoke import invoke_tool
@@ -268,6 +269,7 @@ def _run_loop_body(
             try:
                 fire("pre_send", cwd=cwd)
                 send_messages = messages_with_hook_prompts(current_messages, cwd)
+                send_messages = with_current_date(send_messages)
                 next_step = model.next(send_messages, on_text_delta=emit_delta if on_text_delta else None)
                 fire("post_receive", cwd=cwd, message=getattr(next_step, "content", "") or "")
                 if tape is not None:

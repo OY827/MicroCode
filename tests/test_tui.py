@@ -476,20 +476,24 @@ def test_tui_prompt_and_plan_task_match_constructed_user_text(tmp_path) -> None:
         return model, store.load(session.id)
 
     scan_model, scan_session = run_line("/scan")
-    assert scan_model.seen[0] == "/ls"
+    assert scan_model.seen[0].startswith("/ls\n\nCurrent date: ")
+    assert scan_model.seen[0].split("\n\nCurrent date: ", 1)[0] == "/ls"
     assert any(message.get("content") == "/ls" for message in scan_session.messages)
 
     wrap_model, wrap_session = run_line("/wrap")
-    assert wrap_model.seen[0] == "/review extra"
+    assert wrap_model.seen[0].startswith("/review extra\n\nCurrent date: ")
+    assert wrap_model.seen[0].split("\n\nCurrent date: ", 1)[0] == "/review extra"
     assert any(message.get("content") == "/review extra" for message in wrap_session.messages)
 
     plan_model, plan_session = run_line("/plan /ls")
-    assert plan_model.seen[0] == "/ls"
+    assert plan_model.seen[0].startswith("/ls\n\nCurrent date: ")
+    assert plan_model.seen[0].split("\n\nCurrent date: ", 1)[0] == "/ls"
     assert plan_session.plan_only is True
     assert any(message.get("content") == "/ls" for message in plan_session.messages)
 
     review_model, review_session = run_line("/plan /review extra")
-    assert review_model.seen[0] == "/review extra"
+    assert review_model.seen[0].startswith("/review extra\n\nCurrent date: ")
+    assert review_model.seen[0].split("\n\nCurrent date: ", 1)[0] == "/review extra"
     assert review_session.plan_only is True
     assert any(message.get("content") == "/review extra" for message in review_session.messages)
 

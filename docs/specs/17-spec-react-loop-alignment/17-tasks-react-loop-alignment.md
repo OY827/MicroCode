@@ -101,7 +101,7 @@
 - [x] 1.3 为 `microcode/agent/graph.py` 所有 `tool_result` 事件携带 `max(0, int(...))` 的 `duration_ms`（基于 `time.perf_counter()`）：覆盖串行 `tool_node` 正常结果、`plan_only` 拦截结果、未知工具结果、工具异常结果，以及并行 `run_tool` → `join_tools` 路径；保持 `on_tool_start(name, input)` 与 `on_tool_result(name, output, is_error)` 签名不变。测试：`tests/test_agent_events.py` 参数化覆盖五条路径，断言 `duration_ms` 为非负整数且并行场景耗时来自实际执行。
 - [x] 1.4 校验并补齐事件消费端兼容性：确认 CLI `_print_event` 与 TUI `on_event` 安全忽略 `usage` 事件和 `duration_ms` 附加字段；在 `microcode/server/turns.py` 的 `_emit_agent_event` 中把 `usage` 透传为同名 SSE 事件（不改动其它分支和既有事件字段）。测试：`tests/test_agent_events.py`、`tests/test_web_turns.py`、`tests/test_async_graph.py` 覆盖不传 `on_event`、旧事件断言回归、新事件忽略与 SSE 透传。
 
-### [ ] 2.0 系统提示环境模块、`plan-mode` 模块与消息层日期
+### [x] 2.0 系统提示环境模块、`plan-mode` 模块与消息层日期
 
 #### 2.0 Proof Artifact(s)
 
@@ -113,10 +113,10 @@
 
 #### 2.0 Tasks
 
-- [ ] 2.1 在 `microcode/agent/prompt.py` 新增 `PRIORITY_ENVIRONMENT = 20` 与 `environment` 模块并接入 `build_prompt_modules`：内容包含规范化绝对 `cwd`、操作系统名称、默认 shell（POSIX 为 `/bin/sh`，Windows 为 `cmd.exe`），保持字节稳定且不含日期、时间、时间戳或随机值。测试：`tests/test_prompt_context.py` 与 `tests/test_instructions.py` 断言模块优先级/顺序、路径与 shell 内容、连续两次构造逐字节相同且无日期时间戳。
-- [ ] 2.2 在 `microcode/agent/prompt.py` 为 `build_prompt_modules` / `build_system_prompt` 增加 `plan_only: bool = False`；仅 `plan_only=True` 时装配优先级 70 的 `plan-mode` 模块，内容说明只读规划约束与越权拦截；不改变 `custom-instructions=80` 至 `compact-hint=130` 的相对顺序。更新 `microcode/app/main.py`（启动及恢复会话时按 `session.plan_only` 重建系统提示）、`microcode/app/repl.py`（`/init` 重建与 `_prepare_user_turn`）传入当前 `plan_only`；保留节点级硬拦截。测试：`tests/test_prompt_context.py`、`tests/test_plan_only.py`、`tests/test_repl.py` 覆盖开启、关闭、`/plan off` 后下一轮移除、恢复会话保留以及写工具仍被拦截。
-- [ ] 2.3 新增 `microcode/agent/date_context.py`，提供纯函数将 `Current date: YYYY-MM-DD (Weekday)` 追加到请求副本最后一条 `user` 消息末尾：支持固定日期注入以便测试，无 `user` 消息原样返回，不原地修改输入列表或消息字典。在 `microcode/agent/graph.py` 的 `model_node` 与 `microcode/agent/loop.py` 的模型调用前（`messages_with_hook_prompts` 之后）接入。测试：`tests/test_prompt_context.py` 覆盖固定日期、跨天仅请求副本日期变化且系统提示逐字节不变、两引擎结果一致、无 `user` 消息路径，以及历史/SQLite/tape/事件/UI 仍为原始文本且系统提示不含日期。
-- [ ] 2.4 适配现有精确断言模型请求文本的测试：更新 `tests/test_repl.py` 与 `tests/test_tui.py` 的 `RecordingModel` 断言（原始用户文本仍为前缀，请求副本含日期格式），保持持久化消息内容的原文断言；更新 `tests/test_instructions.py` 的模块顺序/优先级约束覆盖 `environment` 与 `plan-mode`。测试：`tests/test_repl.py`、`tests/test_tui.py`、`tests/test_instructions.py`。
+- [x] 2.1 在 `microcode/agent/prompt.py` 新增 `PRIORITY_ENVIRONMENT = 20` 与 `environment` 模块并接入 `build_prompt_modules`：内容包含规范化绝对 `cwd`、操作系统名称、默认 shell（POSIX 为 `/bin/sh`，Windows 为 `cmd.exe`），保持字节稳定且不含日期、时间、时间戳或随机值。测试：`tests/test_prompt_context.py` 与 `tests/test_instructions.py` 断言模块优先级/顺序、路径与 shell 内容、连续两次构造逐字节相同且无日期时间戳。
+- [x] 2.2 在 `microcode/agent/prompt.py` 为 `build_prompt_modules` / `build_system_prompt` 增加 `plan_only: bool = False`；仅 `plan_only=True` 时装配优先级 70 的 `plan-mode` 模块，内容说明只读规划约束与越权拦截；不改变 `custom-instructions=80` 至 `compact-hint=130` 的相对顺序。更新 `microcode/app/main.py`（启动及恢复会话时按 `session.plan_only` 重建系统提示）、`microcode/app/repl.py`（`/init` 重建与 `_prepare_user_turn`）传入当前 `plan_only`；保留节点级硬拦截。测试：`tests/test_prompt_context.py`、`tests/test_plan_only.py`、`tests/test_repl.py` 覆盖开启、关闭、`/plan off` 后下一轮移除、恢复会话保留以及写工具仍被拦截。
+- [x] 2.3 新增 `microcode/agent/date_context.py`，提供纯函数将 `Current date: YYYY-MM-DD (Weekday)` 追加到请求副本最后一条 `user` 消息末尾：支持固定日期注入以便测试，无 `user` 消息原样返回，不原地修改输入列表或消息字典。在 `microcode/agent/graph.py` 的 `model_node` 与 `microcode/agent/loop.py` 的模型调用前（`messages_with_hook_prompts` 之后）接入。测试：`tests/test_prompt_context.py` 覆盖固定日期、跨天仅请求副本日期变化且系统提示逐字节不变、两引擎结果一致、无 `user` 消息路径，以及历史/SQLite/tape/事件/UI 仍为原始文本且系统提示不含日期。
+- [x] 2.4 适配现有精确断言模型请求文本的测试：更新 `tests/test_repl.py` 与 `tests/test_tui.py` 的 `RecordingModel` 断言（原始用户文本仍为前缀，请求副本含日期格式），保持持久化消息内容的原文断言；更新 `tests/test_instructions.py` 的模块顺序/优先级约束覆盖 `environment` 与 `plan-mode`。测试：`tests/test_repl.py`、`tests/test_tui.py`、`tests/test_instructions.py`。
 
 ### [ ] 3.0 工具并发安全声明与有序并发分批
 

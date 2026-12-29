@@ -293,6 +293,7 @@ def main(argv: list[str] | None = None) -> int:
         instructions=instructions,
         memory=memory_index,
         tools=tools,
+        plan_only=False,
     )
     notes = memory.note_count()
     if notes:
@@ -352,6 +353,13 @@ def _run_session(
         print(resumed.resumed_notice, file=sys.stderr)
         if resumed.pause_notice:
             print(resumed.pause_notice, file=sys.stderr)
+        system = build_system_prompt(
+            SYSTEM_PROMPT,
+            cwd,
+            memory=memory.index_text() if memory is not None else None,
+            tools=tools,
+            plan_only=bool(session.plan_only),
+        )
         messages = apply_system_message(list(resumed.messages), system)
         session.messages = messages
         from microcode.skills.activation import bind_session_activation

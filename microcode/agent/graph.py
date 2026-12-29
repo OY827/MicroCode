@@ -12,6 +12,7 @@ from langgraph.types import Send
 from langgraph.utils.runnable import RunnableCallable
 
 from microcode.agent.cancel import TurnCancel, TurnCancelled, run_cancellable
+from microcode.agent.date_context import with_current_date
 from microcode.agent.events import emit_event, thinking_text
 from microcode.agent.loop import INTERRUPTED_MESSAGE, _interrupt_calls, _interrupt_turn
 from microcode.agent.compact import (
@@ -589,6 +590,7 @@ def compile_turn_graph(
                 wants_thinking = on_event is not None
                 fire("pre_send", cwd=cwd)
                 send_messages = messages_with_hook_prompts(compacted, cwd)
+                send_messages = with_current_date(send_messages)
                 next_step = await _ainvoke_model(
                     model,
                     send_messages,

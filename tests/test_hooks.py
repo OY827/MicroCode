@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from microcode.agent.date_context import strip_current_date
 from microcode.app.repl import apply_local_command, run_user_turn
 from microcode.hooks.conditions import parse_condition
 from microcode.hooks.executors import AGENT_MAX_STEPS, set_http_impl
@@ -841,7 +842,7 @@ def test_agent_action_cannot_nest_and_respects_plan_only(tmp_path: Path) -> None
             if last_tool:
                 self.outputs.append(last_tool)
                 return AgentStep(type="assistant", content="child done")
-            if last_user == "inspect workspace":
+            if strip_current_date(last_user) == "inspect workspace":
                 return AgentStep(
                     type="tool_calls",
                     calls=[{"id": "t", "toolName": "Agent", "input": {"description": "nope", "prompt": "nope"}}],
@@ -876,7 +877,7 @@ def test_agent_action_cannot_nest_and_respects_plan_only(tmp_path: Path) -> None
                     last_tool = str(item.get("content") or "")
             if last_tool:
                 return AgentStep(type="assistant", content="child done")
-            if last_user == "inspect workspace":
+            if strip_current_date(last_user) == "inspect workspace":
                 return AgentStep(
                     type="tool_calls",
                     calls=[

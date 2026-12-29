@@ -5,8 +5,10 @@ from microcode.agent.prompt import (
     PRIORITY_COMPACT_HINT,
     PRIORITY_CUSTOM_INSTRUCTIONS,
     PRIORITY_DEFERRED_MCP,
+    PRIORITY_ENVIRONMENT,
     PRIORITY_INIT,
     PRIORITY_LONG_TERM_MEMORY,
+    PRIORITY_PLAN_MODE,
     PRIORITY_SKILLS,
     PromptModule,
     assemble_prompt,
@@ -182,13 +184,17 @@ def test_prompt_module_slots_and_order(tmp_path: Path, monkeypatch) -> None:
         init_text="init text",
         memory="memory index",
         tools=Tools(),
+        plan_only=True,
     )
     names = [module.name for module in modules]
-    assert names.index("base") < names.index("custom-instructions") < names.index("init")
+    assert names.index("base") < names.index("environment") < names.index("plan-mode")
+    assert names.index("plan-mode") < names.index("custom-instructions") < names.index("init")
     assert names.index("init") < names.index("long-term-memory") < names.index("skills")
     assert names.index("skills") < names.index("deferred-mcp") < names.index("compact-hint")
     priorities = {module.name: module.priority for module in modules}
     assert priorities["base"] == 10
+    assert priorities["environment"] == PRIORITY_ENVIRONMENT == 20
+    assert priorities["plan-mode"] == PRIORITY_PLAN_MODE == 70
     assert priorities["custom-instructions"] == PRIORITY_CUSTOM_INSTRUCTIONS == 80
     assert priorities["init"] == PRIORITY_INIT == 90
     assert priorities["long-term-memory"] == PRIORITY_LONG_TERM_MEMORY == 100
@@ -202,7 +208,10 @@ def test_prompt_module_slots_and_order(tmp_path: Path, monkeypatch) -> None:
         instructions="project instructions",
         init_text="init text",
         memory="memory index",
+        plan_only=True,
     )
+    assert prompt.index("# Environment") < prompt.index("# Plan mode")
+    assert prompt.index("# Plan mode") < prompt.index("project instructions")
     assert prompt.index("project instructions") < prompt.index("init text")
     assert prompt.index("init text") < prompt.index("memory index")
     assert assemble_prompt([PromptModule("empty", "   ", 1), PromptModule("x", "x", 2)]) == "x"

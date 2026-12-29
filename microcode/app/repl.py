@@ -790,6 +790,8 @@ def _apply_local_command(
                     system_prompt,
                     cwd,
                     memory=memory.index_text() if memory is not None else None,
+                    tools=tools,
+                    plan_only=bool(session.plan_only) if session is not None else False,
                 ),
             )
             if session is not None:
@@ -1111,6 +1113,7 @@ def _prepare_user_turn(
                 query=original_text,
                 memory=memory.index_text() if memory is not None else None,
                 tools=tools,
+                plan_only=bool(session.plan_only) if session is not None else False,
             ),
         )
     added: list[ChatMessage] = []

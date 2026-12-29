@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 
+from microcode.agent.date_context import strip_current_date
 from microcode.types import AgentStep, ChatMessage
 
 
@@ -56,7 +57,7 @@ def _last_user_text(messages: list[ChatMessage]) -> str:
     for message in reversed(messages):
         if message.get("role") != "user":
             continue
-        text = _task_text(str(message.get("content", "")).strip())
+        text = _task_text(strip_current_date(str(message.get("content", "")).strip()))
         if text.startswith("[COORDINATOR MODE]") or text.startswith("<team-notification>"):
             continue
         return text

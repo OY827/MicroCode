@@ -397,6 +397,10 @@ def _write_project_command(root: Path, name: str, body: str) -> None:
     path.write_text(body, encoding="utf-8")
 
 
+def _strip_current_date(text: str) -> str:
+    return text.split("\n\nCurrent date: ", 1)[0]
+
+
 def test_repl_prompt_command_sends_constructed_text_not_shortcut(tmp_path: Path) -> None:
     from microcode.tools import create_default_tool_registry
 
@@ -419,7 +423,8 @@ def test_repl_prompt_command_sends_constructed_text_not_shortcut(tmp_path: Path)
     )
 
     assert model.calls >= 1
-    assert model.seen[0] == "/ls"
+    assert model.seen[0].startswith("/ls\n\nCurrent date: ")
+    assert _strip_current_date(model.seen[0]) == "/ls"
     loaded = store.load(session.id)
     assert any(message.get("role") == "user" and message.get("content") == "/ls" for message in loaded.messages)
 
@@ -445,7 +450,8 @@ def test_repl_plan_task_that_looks_like_shortcut_goes_to_model(tmp_path: Path) -
     )
 
     assert model.calls >= 1
-    assert model.seen[0] == "/ls"
+    assert model.seen[0].startswith("/ls\n\nCurrent date: ")
+    assert _strip_current_date(model.seen[0]) == "/ls"
     loaded = store.load(session.id)
     assert loaded.plan_only is True
     assert any(message.get("role") == "user" and message.get("content") == "/ls" for message in loaded.messages)
@@ -473,7 +479,8 @@ def test_repl_prompt_command_expands_only_once(tmp_path: Path) -> None:
     )
 
     assert model.calls >= 1
-    assert model.seen[0] == "/review extra"
+    assert model.seen[0].startswith("/review extra\n\nCurrent date: ")
+    assert _strip_current_date(model.seen[0]) == "/review extra"
     loaded = store.load(session.id)
     assert any(
         message.get("role") == "user" and message.get("content") == "/review extra"
@@ -502,7 +509,8 @@ def test_repl_plan_task_keeps_prompt_command_text(tmp_path: Path) -> None:
     )
 
     assert model.calls >= 1
-    assert model.seen[0] == "/review extra"
+    assert model.seen[0].startswith("/review extra\n\nCurrent date: ")
+    assert _strip_current_date(model.seen[0]) == "/review extra"
     loaded = store.load(session.id)
     assert loaded.plan_only is True
     assert any(
