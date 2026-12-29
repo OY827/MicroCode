@@ -42,6 +42,13 @@ from microcode.hooks.runtime import (
     push_runtime,
 )
 from microcode.tools.registry import ToolContext, ToolRegistry, ToolResult
+from microcode.agent.loop_guard import (
+    LOOP_DETECTED_REASON,
+    LoopGuardOutcome,
+    guard_from_dict,
+    initial_guard_state,
+    observe_tool_result,
+)
 from microcode.agent.scheduling import call_is_concurrency_safe, plan_tool_batches
 from microcode.agent.tape import TurnTape, elapsed_ms
 from microcode.types import AgentEvent, ChatMessage, ModelAdapter, ToolCall
@@ -62,6 +69,7 @@ class TurnState(TypedDict):
     route: str
     outputs: Annotated[list, _merge_outputs]
     batches: list
+    loop_guard: dict
 
 
 def run_graph_turn(
@@ -271,6 +279,7 @@ async def arun_graph_turn(
                 "route": "model",
                 "outputs": None,
                 "batches": [],
+                "loop_guard": initial_guard_state().to_dict(),
             },
             config={"recursion_limit": limit},
         )
@@ -380,6 +389,7 @@ def _resume_payload(stored: list[ChatMessage], messages: list[ChatMessage]) -> d
         "route": "model",
         "outputs": None,
         "batches": [],
+        "loop_guard": initial_guard_state().to_dict(),
     }
 
 
@@ -466,6 +476,7 @@ def compile_turn_graph(
         route: str,
         pending: list | None = None,
         batches: list | None = None,
+        loop_guard: dict | None = None,
     ) -> dict[str, Any]:
         if full is not None:
             persist_replace(full)
@@ -478,7 +489,19 @@ def compile_turn_graph(
             route=route,
             pending=pending,
             batches=batches,
+            loop_guard=loop_guard,
         )
+
+    def loop_abort_message(outcome: LoopGuardOutcome) -> ChatMessage:
+        """Close the turn after the third abnormal tool result was recorded."""
+
+        if tape is not None:
+            tape.record_stop(LOOP_DETECTED_REASON, detail=outcome.detail)
+        emit_stop(LOOP_DETECTED_REASON, detail=outcome.detail)
+        if on_assistant_message:
+            on_assistant_message(outcome.message)
+        emit({"type": "final", "text": outcome.message})
+        return {"role": "assistant", "content": outcome.message}
 
     resolved_tool_cwd = tool_cwd or cwd
 
@@ -848,9 +871,33 @@ def compile_turn_graph(
                 "duration_ms": duration_ms,
             }
         )
-        return _after_serial_call(state, call, result, rest)
+        outcome = observe_tool_result(
+            guard_from_dict(state.get("loop_guard")),
+            tool_name=call["toolName"],
+            input_data=call["input"],
+            ok=result.ok,
+            output=result.output,
+        )
+        if outcome.triggered:
+            delta = _tool_messages(call, result)
+            delta.append(loop_abort_message(outcome))
+            return message_update(
+                delta,
+                step=state["step"],
+                route="end",
+                pending=[],
+                batches=[],
+                loop_guard=outcome.state.to_dict(),
+            )
+        return _after_serial_call(state, call, result, rest, outcome.state.to_dict())
 
-    def _after_serial_call(state: TurnState, call: ToolCall, result: ToolResult, rest: list) -> dict[str, Any]:
+    def _after_serial_call(
+        state: TurnState,
+        call: ToolCall,
+        result: ToolResult,
+        rest: list,
+        loop_guard: dict,
+    ) -> dict[str, Any]:
         delta = _tool_messages(call, result)
         queue = list(state.get("batches") or [])
         if rest:
@@ -871,6 +918,7 @@ def compile_turn_graph(
             route=route,
             pending=next_pending,
             batches=next_batches,
+            loop_guard=loop_guard,
         )
 
     async def run_tool(state: dict) -> dict[str, Any]:
@@ -964,6 +1012,8 @@ def compile_turn_graph(
 
         packed = sorted(state.get("outputs") or [], key=lambda item: item["index"])
         delta: list[ChatMessage] = []
+        guard = guard_from_dict(state.get("loop_guard"))
+        trigger: LoopGuardOutcome | None = None
         interrupted = False
         for item in packed:
             call = item["call"]
@@ -987,7 +1037,19 @@ def compile_turn_graph(
                 }
             )
             delta.extend(_tool_messages(call, result))
-            interrupted = interrupted or bool(item["interrupted"])
+            item_interrupted = bool(item["interrupted"])
+            if not interrupted and not item_interrupted and trigger is None:
+                outcome = observe_tool_result(
+                    guard,
+                    tool_name=call["toolName"],
+                    input_data=call["input"],
+                    ok=result.ok,
+                    output=result.output,
+                )
+                guard = outcome.state
+                if outcome.triggered:
+                    trigger = outcome
+            interrupted = interrupted or item_interrupted
         if interrupted:
             updated = _interrupt_turn(
                 delta,
@@ -1006,6 +1068,19 @@ def compile_turn_graph(
                 "batches": [],
                 "step": state["step"],
                 "route": "end",
+                "loop_guard": guard.to_dict(),
+            }
+        if trigger is not None:
+            delta.append(loop_abort_message(trigger))
+            persist_append(delta)
+            return {
+                "messages": to_langchain_messages(delta),
+                "outputs": None,
+                "pending": [],
+                "batches": [],
+                "step": state["step"],
+                "route": "end",
+                "loop_guard": guard.to_dict(),
             }
         queue = list(state.get("batches") or [])
         if queue:
@@ -1024,6 +1099,7 @@ def compile_turn_graph(
             "batches": next_batches,
             "step": state["step"],
             "route": route,
+            "loop_guard": guard.to_dict(),
         }
 
     def _route_batch(state: TurnState):
@@ -1173,6 +1249,7 @@ def _message_update(
     route: str,
     pending: list | None = None,
     batches: list | None = None,
+    loop_guard: dict | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "messages": _replace_messages(full) if full is not None else to_langchain_messages(delta),
@@ -1183,6 +1260,8 @@ def _message_update(
         payload["pending"] = pending
     if batches is not None:
         payload["batches"] = batches
+    if loop_guard is not None:
+        payload["loop_guard"] = loop_guard
     return payload
 
 

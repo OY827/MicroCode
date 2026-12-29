@@ -72,6 +72,17 @@ def test_status_lists_live_chat_facts(tmp_path: Path, monkeypatch) -> None:
     assert "usage:" in with_usage
 
 
+def test_loop_detected_maps_to_failed_with_readable_reason() -> None:
+    from microcode.turn_status import FAILED, reason_label, status_from_stop_reason
+
+    assert status_from_stop_reason("loop_detected") == FAILED
+    assert status_from_stop_reason("loop_detected") == "Failed"
+    label = reason_label("loop_detected")
+    assert label
+    assert label != "loop detected"
+    assert "repeated" in label.lower() or "abnormal" in label.lower()
+
+
 def test_status_includes_available_tool_count(tmp_path: Path) -> None:
     tools = ToolRegistry(
         [

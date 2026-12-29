@@ -202,6 +202,54 @@ def test_session_status_lifecycle_idle_waiting_stopped_done_failed(
     assert failed["reason"] == "Ended with an error"
 
 
+def test_web_loop_detected_turn_ends_failed(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    from microcode.agent.loop_guard import LOOP_DETECTED_MESSAGE
+    from microcode.types import AgentStep
+
+    class UnknownLoop:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def next(self, messages, on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+            self.calls += 1
+            return AgentStep(
+                type="tool_calls",
+                calls=[
+                    {
+                        "id": str(self.calls),
+                        "toolName": "missing_tool",
+                        "input": {"round": self.calls},
+                    }
+                ],
+            )
+
+    model = UnknownLoop()
+    monkeypatch.setattr(turns, "_model_for", lambda *_args, **_kwargs: model)
+    client = _client(tmp_path)
+    session_id = _open_session(client)
+
+    started = client.post(f"/api/sessions/{session_id}/turns", json={"text": "loop please"})
+    assert started.status_code == 202
+    turn_id = started.json()["turn_id"]
+    with client.stream("GET", f"/api/sessions/{session_id}/turns/{turn_id}/events") as response:
+        events = _parse_sse("".join(response.iter_text()))
+
+    assert model.calls == 3
+    names = [item["event"] for item in events]
+    assert "final" in names
+    final = next(item for item in events if item["event"] == "final")
+    assert final["data"]["text"] == LOOP_DETECTED_MESSAGE
+    done = events[-1]["data"]
+    assert events[-1]["event"] == "done"
+    assert done["status"] == "Failed"
+    assert done["stop_reason"] == "loop_detected"
+    assert "repeated" in done["reason"].lower() or "abnormal" in done["reason"].lower()
+    stored = client.get(f"/api/sessions/{session_id}").json()
+    assert stored["status"] == "Failed"
+    assert stored["reason"] == done["reason"]
+
+
 def test_mock_turn_emits_tool_then_done_and_saves_messages(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _block_network(monkeypatch)
     captured: dict = {}

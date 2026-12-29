@@ -16,6 +16,12 @@ from microcode.agent.compact import (
 )
 from microcode.context.manager import resolve_compact_runtime
 from microcode.agent.date_context import with_current_date
+from microcode.agent.events import emit_event
+from microcode.agent.loop_guard import (
+    LOOP_DETECTED_REASON,
+    initial_guard_state,
+    observe_tool_result,
+)
 from microcode.agent.tape import TurnTape, elapsed_ms
 from microcode.model.factory import model_label
 from microcode.hooks.invoke import invoke_tool
@@ -173,6 +179,7 @@ def run_agent_turn(
             compact_breaker=compact_breaker,
             on_message_append=on_message_append,
             on_message_replace=on_message_replace,
+            on_event=on_event,
         )
     finally:
         fire("turn_end", cwd=cwd, runtime=runtime)
@@ -211,6 +218,7 @@ def _run_loop_body(
     compact_breaker,
     on_message_append: Callable[[list[ChatMessage]], None] | None = None,
     on_message_replace: Callable[[list[ChatMessage]], None] | None = None,
+    on_event: Callable[..., None] | None = None,
 ):
     max_chars = compact_limit() if compact_max_chars is None else compact_max_chars
     turn_replacement, turn_recovery, turn_breaker = resolve_compact_runtime(
@@ -219,6 +227,7 @@ def _run_loop_body(
         recovery_state=recovery_state,
         breaker=compact_breaker,
     )
+    guard = initial_guard_state()
 
     for _ in range(max_steps):
         before_compact = copy.deepcopy(current_messages)
@@ -415,6 +424,34 @@ def _run_loop_body(
             current_messages.append(result_message)
             if on_message_append:
                 on_message_append([call_message, result_message])
+
+            outcome = observe_tool_result(
+                guard,
+                tool_name=call["toolName"],
+                input_data=call["input"],
+                ok=result.ok,
+                output=result.output,
+            )
+            guard = outcome.state
+            if outcome.triggered:
+                if tape is not None:
+                    tape.record_stop(LOOP_DETECTED_REASON, detail=outcome.detail)
+                emit_event(
+                    on_event,
+                    {
+                        "type": "stop",
+                        "reason": LOOP_DETECTED_REASON,
+                        "detail": outcome.detail,
+                    },
+                )
+                if on_assistant_message:
+                    on_assistant_message(outcome.message)
+                emit_event(on_event, {"type": "final", "text": outcome.message})
+                assistant_message = {"role": "assistant", "content": outcome.message}
+                current_messages.append(assistant_message)
+                if on_message_append:
+                    on_message_append([assistant_message])
+                return current_messages
 
     fallback = "Reached the maximum tool step limit for this turn."
     if tape is not None:

@@ -674,6 +674,8 @@ def _emit_agent_event(turn: Turn, event: dict) -> None:
         if reason in {"cancelled", "canceled", "interrupted"}:
             turn.cancel_requested = True
             turn.latest_step = STOPPED
+        elif reason == "loop_detected":
+            turn.latest_step = FAILED
         return
     if kind == "usage":
         turn.emit(

@@ -238,6 +238,15 @@ def test_tui_tool_status_words_and_footer_use_unified_vocabulary() -> None:
     assert "Stopped" in render_footer("Stopped", width=80)
 
 
+def test_tui_stop_event_loop_detected_shows_failed() -> None:
+    from microcode.tui.app import _tool_callbacks
+
+    state = ScreenState()
+    callbacks = _tool_callbacks(state, lambda: None)
+    callbacks["on_event"]({"type": "stop", "reason": "loop_detected"})
+    assert state.status == "Failed"
+
+
 def test_should_use_tui_skips_once_and_pipes(monkeypatch) -> None:
     assert should_use_tui(once=True) is False
     assert should_use_tui(once=False, force=False) is False

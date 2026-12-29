@@ -256,6 +256,27 @@ def test_stop_reason_covers_end_max_cancel_error_and_missing_provider_field() ->
     assert next(item for item in cancelled if item["type"] == "stop")["reason"] == "cancelled"
 
 
+def test_stop_reason_loop_detected_after_three_unknown_tools() -> None:
+    from microcode.agent.loop_guard import LOOP_DETECTED_MESSAGE
+
+    model = ScriptedSteps(
+        [
+            AgentStep(type="tool_calls", calls=[{"id": "1", "toolName": "missing_tool", "input": {}}]),
+            AgentStep(type="tool_calls", calls=[{"id": "2", "toolName": "missing_tool", "input": {}}]),
+            AgentStep(type="tool_calls", calls=[{"id": "3", "toolName": "missing_tool", "input": {}}]),
+            AgentStep(type="assistant", content="should not run"),
+        ]
+    )
+    messages, events = _collect(model)
+    assert model.calls == 3
+    assert messages[-1] == {"role": "assistant", "content": LOOP_DETECTED_MESSAGE}
+    stop = next(item for item in events if item["type"] == "stop")
+    assert stop["reason"] == "loop_detected"
+    assert stop["detail"] == "unknown_tool"
+    final = next(item for item in events if item["type"] == "final")
+    assert final["text"] == LOOP_DETECTED_MESSAGE
+
+
 def test_scripted_langchain_message_keeps_provider_stop_reason() -> None:
     chat = ScriptedChatModel(
         replies=[

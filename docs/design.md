@@ -14,7 +14,9 @@
 
 ## 一轮请求怎么查
 
-网页上一次 `POST /turns` 的 `turn_id` 会写进工作区的 `.microcode/turns.jsonl`。命令行自己生成一个 turn id。同一轮里的模型调用、工具、审批或提问等待、子代理都带这个 id。模型行和工具行有 `duration_ms`。接口返回了用量时，模型行还有 `input_tokens` 和 `output_tokens`。子代理的行多一个 `via`。子 Agent 不能再开 `Agent`。plan-only 下只放行只读的 Explore / Plan。
+网页上一次 `POST /turns` 的 `turn_id` 会写进工作区的 `.microcode/turns.jsonl`。命令行自己生成一个 turn id。同一轮里的模型调用、工具、审批或提问等待、子代理都带这个 id。模型行和工具行有 `duration_ms`。接口返回了用量时，模型行还有 `input_tokens` 和 `output_tokens`；每次成功模型调用后事件流也会发出一次 `usage` 事件，包含本次与累计 token、调用次数、模型标签及 `estimated`。所有路径（串行、并行只读、plan-only 拦截、未知工具、工具异常）的 `tool_result` 事件都携带非负整数 `duration_ms`。子代理的行多一个 `via`。子 Agent 不能再开 `Agent`。plan-only 下只放行只读的 Explore / Plan。
+
+同一模型响应中的工具调用按模型返回顺序切分为有序批次：相邻的并发安全只读调用合并为并行批，其他调用各自单独串行；批次与批内顺序严格等于模型顺序，后面的读调用不会越过前面的写调用。`list_files`、`file_tree`、`read_file`、`grep_files`、`find_symbols`、`find_references`、`ToolSearch` 声明并发安全，非后台且 `subagent_type` 为 `explore` / `plan` 的 `Agent` 条件安全；`Bash`、`git`、MCP 与未声明工具默认串行。`TurnState` 维护有序批次队列，`model_node` 只调度首批，`after_model` 仅在当前批为至少 2 个安全调用时通过 `Send("run_tool", ...)` 并行扇出，`tool_node` 与 `join_tools` 完成当前批后继续下一批，全部批次完成才回到模型；`max_steps` 仍按模型轮次计数。连续 3 次未知工具调用，或连续 3 次相同 `toolName + json.dumps(input, sort_keys=True, ensure_ascii=False)` 且结果为失败的调用达到阈值时，第 3 次结果写回消息、发出 `tool_result` 并写入 tape 后立即结束回合：不再调用模型、不执行同一响应中尚未执行的后续批次；tape 记录 `stop(loop_detected)`，事件流发出 `stop(reason="loop_detected")` 与 `final`，持久化助手说明。未知工具计数排除隐藏 MCP 工具的“先 ToolSearch”提示，任何已知工具结果会重置未知计数，成功结果会重置失败计数，键顺序不同视为同一失败签名。同步 `loop` 引擎复用同一 `loop_guard` 规则，2 次以内异常仍返回错误结果让模型自我修正。`loop_detected` 通过 `turn_status` 映射到现有状态词 `Failed`，说明为 `Stopped after repeated abnormal tool calls`。
 
 查看最慢的三步和失败的工具：
 
@@ -28,7 +30,7 @@ python scripts/trace_report.py
 
 项目指令从三层 `MICROCODE.md` 读取：`<workspace>/MICROCODE.md`、`<workspace>/.microcode/MICROCODE.md`、`$MICROCODE_HOME/MICROCODE.md`（未设置时 `~/.microcode/MICROCODE.md`）。项目根层在前，项目配置层其次，用户级最后，非空层用空行拼接。独占行 `@include <相对路径>` 会展开，行内出现 `@include` 不处理；根文件算第 1 层，最多 5 层；同一顶层展开链共用一个已访问绝对路径集合以拦截环路；项目级 include 必须留在工作区内，用户级 include 必须留在用户根内。越界、深度超限和环路会保留原行并追加警告注释；二进制文件（前 512 字节含 `\x00`）跳过并告警；缺失文件静默移除。结果默认按工作区和用户根缓存，显式刷新才重读，读取异常整体降级为空字符串，不影响启动。
 
-系统提示用 `PromptModule` 槽位装配：`base=10`、`custom-instructions=80`、`init=90`、`long-term-memory=100`、`skills=110`、`deferred-mcp=120`、`compact-hint=130`，按优先级升序拼接并跳过空模块。`/init` 只写 `.microcode/INIT.md`，不覆盖三层 `MICROCODE.md`。
+系统提示用 `PromptModule` 槽位装配：`base=10`、`environment=20`、`plan-mode=70`（仅 `plan_only=True`）、`custom-instructions=80`、`init=90`、`long-term-memory=100`、`skills=110`、`deferred-mcp=120`、`compact-hint=130`，按优先级升序拼接并跳过空模块。`environment` 包含规范化绝对工作目录、操作系统名称与默认 shell（POSIX `/bin/sh`、Windows `cmd.exe`），不含日期、时间、时间戳或随机值，相同环境下字节稳定。`plan-mode` 说明只读规划约束与越权拦截，同时保留节点级 `plan_only` 硬拦截。当前本地日期以 `Current date: YYYY-MM-DD (Weekday)` 仅追加到发给模型的请求副本中最后一条 `user` 消息末尾（默认图引擎与同步 `loop` 引擎一致），不修改会话历史、SQLite、tape、事件、UI 文本或系统提示，跨天仅请求副本日期变化、系统提示前缀逐字节不变。`/init` 只写 `.microcode/INIT.md`，不覆盖三层 `MICROCODE.md`。
 
 会话写入 `<workspace>/.microcode/sessions.sqlite`，表为 `sessions` 与 `messages`；数据库使用 WAL 和 `synchronous=FULL`，每条消息单独提交并更新 `updated_at`、`size_bytes`、标题和模型名。会话 ID 是本地时间 `YYYYMMDD-HHMMSS-xxxx`，工具结果溢写到 `.microcode/sessions/<id>/tool-results/`。压缩在单个事务里先写一条 `type='compact'` 标记行，再写压缩后的消息；写入失败回滚且不中断回合。`graph.sqlite` 只保留 LangGraph 检查点，恢复会话不再用图线程消息覆盖 SQLite。旧 `.microcode/sessions/*.json` 留在磁盘但不读取、不迁移、不删除。
 

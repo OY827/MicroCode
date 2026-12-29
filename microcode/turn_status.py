@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from microcode.agent.loop_guard import LOOP_DETECTED_LABEL
+
 IDLE = "Idle"
 WORKING = "Working"
 WAITING = "Waiting"
@@ -25,7 +27,7 @@ def status_from_stop_reason(reason: str | None, *, error: bool = False) -> str:
     text = str(reason or "").strip().lower()
     if text in {"cancelled", "canceled", "interrupted", "stopped"}:
         return STOPPED
-    if error or text in {"error", "api_error", "max_steps"}:
+    if error or text in {"error", "api_error", "max_steps", "loop_detected"}:
         return FAILED
     return DONE
 
@@ -38,6 +40,8 @@ def reason_label(reason: str | None, *, error: bool = False) -> str:
         return "Stopped by user"
     if text == "max_steps":
         return "Reached max steps"
+    if text == "loop_detected":
+        return LOOP_DETECTED_LABEL
     if error or text in {"error", "api_error"}:
         return "Ended with an error"
     if not text or text in {"no_tool_calls", "end_turn", "stop"}:
