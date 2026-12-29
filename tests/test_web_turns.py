@@ -349,3 +349,35 @@ def test_plan_only_web_turn_blocks_write_and_keeps_plan(tmp_path, monkeypatch: p
     assert approved.json()["plan_only"] is True
     assert approved.json()["plan_decision"] == "approved"
     assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "before\n"
+
+
+def test_web_turn_passes_usage_event_through_sse(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_network(monkeypatch)
+    from microcode.types import AgentStep, TokenUsage
+
+    class UsageAnswer:
+        def next(self, messages, on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+            return AgentStep(
+                type="assistant",
+                content="hello",
+                usage=TokenUsage(input_tokens=11, output_tokens=4),
+            )
+
+    monkeypatch.setattr(turns, "_model_for", lambda *_args, **_kwargs: UsageAnswer())
+    client = _client(tmp_path)
+    session_id = _open_session(client)
+    started = client.post(f"/api/sessions/{session_id}/turns", json={"text": "say hello"})
+    assert started.status_code == 202
+    turn_id = started.json()["turn_id"]
+    with client.stream("GET", f"/api/sessions/{session_id}/turns/{turn_id}/events") as response:
+        events = _parse_sse("".join(response.iter_text()))
+    usage_events = [item for item in events if item["event"] == "usage"]
+    assert len(usage_events) == 1
+    data = usage_events[0]["data"]
+    assert data["input_tokens"] == 11
+    assert data["output_tokens"] == 4
+    assert data["total_input_tokens"] == 11
+    assert data["total_output_tokens"] == 4
+    assert data["calls"] == 1
+    assert data["estimated"] is False
+    assert events[-1]["event"] == "done"

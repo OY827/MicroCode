@@ -7,8 +7,9 @@ from pydantic import ConfigDict
 
 from microcode.agent.graph import run_graph_turn
 from microcode.model.langchain import LangChainModelAdapter
+from microcode.model.usage import UsageLedger
 from microcode.tools.registry import ToolDefinition, ToolRegistry, ToolResult
-from microcode.types import AgentStep, ChatMessage
+from microcode.types import AgentStep, ChatMessage, TokenUsage
 from tests.test_lc_model import ScriptedChatModel
 
 
@@ -268,3 +269,214 @@ def test_scripted_langchain_message_keeps_provider_stop_reason() -> None:
     step = adapter.next([{"role": "user", "content": "hi"}])
     assert step.stop_reason == "end_turn"
     assert step.type == "assistant"
+
+
+def test_usage_event_reports_per_call_and_ledger_totals() -> None:
+    ledger = UsageLedger()
+    model = ScriptedSteps(
+        [
+            AgentStep(
+                type="tool_calls",
+                calls=[{"id": "1", "toolName": "echo", "input": {"text": "hi"}}],
+                usage=TokenUsage(input_tokens=100, output_tokens=20),
+            ),
+            AgentStep(
+                type="assistant",
+                content="done",
+                usage=TokenUsage(input_tokens=150, output_tokens=30),
+            ),
+        ]
+    )
+    _messages, events = _collect(model, usage=ledger)
+    usage_events = [item for item in events if item["type"] == "usage"]
+    assert len(usage_events) == 2
+    first, second = usage_events
+    assert first["input_tokens"] == 100
+    assert first["output_tokens"] == 20
+    assert first["total_input_tokens"] == 100
+    assert first["total_output_tokens"] == 20
+    assert first["calls"] == 1
+    assert first["estimated"] is False
+    assert second["input_tokens"] == 150
+    assert second["output_tokens"] == 30
+    assert second["total_input_tokens"] == 250
+    assert second["total_output_tokens"] == 50
+    assert second["calls"] == 2
+    assert second["estimated"] is False
+    assert ledger.input_tokens == 250
+    assert ledger.output_tokens == 50
+    assert ledger.calls == 2
+
+
+def test_usage_event_estimates_tokens_and_accumulates_without_ledger() -> None:
+    model = ScriptedSteps(
+        [
+            AgentStep(type="tool_calls", calls=[{"id": "1", "toolName": "echo", "input": {"text": "hi"}}]),
+            AgentStep(type="assistant", content="done"),
+        ]
+    )
+    _messages, events = _collect(model)
+    usage_events = [item for item in events if item["type"] == "usage"]
+    assert len(usage_events) == 2
+    first, second = usage_events
+    assert first["estimated"] is True
+    assert second["estimated"] is True
+    assert first["input_tokens"] > 0
+    assert first["output_tokens"] > 0
+    assert first["calls"] == 1
+    assert second["calls"] == 2
+    assert second["total_input_tokens"] == first["total_input_tokens"] + second["input_tokens"]
+    assert second["total_output_tokens"] == first["total_output_tokens"] + second["output_tokens"]
+    assert second["total_input_tokens"] > first["total_input_tokens"]
+
+
+def test_usage_event_emitted_once_after_overflow_retry() -> None:
+    class OverflowOnce:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def next_without_tools(self, messages, on_text_delta=None):
+            return AgentStep(type="assistant", content="summary")
+
+        def next(self, messages, on_text_delta=None, on_thinking_delta=None) -> AgentStep:
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("prompt too long")
+            return AgentStep(
+                type="assistant",
+                content="recovered",
+                usage=TokenUsage(input_tokens=12, output_tokens=3),
+            )
+
+    model = OverflowOnce()
+    _messages, events = _collect(model)
+    assert model.calls == 2
+    usage_events = [item for item in events if item["type"] == "usage"]
+    assert len(usage_events) == 1
+    assert usage_events[0]["input_tokens"] == 12
+    assert usage_events[0]["output_tokens"] == 3
+    assert usage_events[0]["calls"] == 1
+    assert usage_events[0]["estimated"] is False
+
+
+def _duration_registry(*definitions: ToolDefinition) -> ToolRegistry:
+    return ToolRegistry(list(definitions))
+
+
+def _timed_tool(name: str, *, delay: float = 0.04, error: bool = False) -> ToolDefinition:
+    def run(_input, _context) -> ToolResult:
+        time.sleep(delay)
+        if error:
+            raise RuntimeError("boom")
+        return ToolResult(ok=True, output=name)
+
+    return ToolDefinition(
+        name=name,
+        description=name,
+        input_schema={"type": "object", "properties": {}},
+        validator=lambda value: value,
+        run=run,
+    )
+
+
+def test_tool_result_event_has_duration_ms_on_serial_plan_unknown_and_error_paths() -> None:
+    model = ScriptedSteps(
+        [
+            AgentStep(type="tool_calls", calls=[{"id": "1", "toolName": "echo", "input": {}}]),
+            AgentStep(type="assistant", content="done"),
+        ]
+    )
+    _messages, serial_events = _collect(model, tools=_duration_registry(_timed_tool("echo")))
+    serial = next(item for item in serial_events if item["type"] == "tool_result")
+    assert isinstance(serial["duration_ms"], int)
+    assert serial["duration_ms"] >= 15
+
+    plan_model = ScriptedSteps(
+        [
+            AgentStep(type="tool_calls", calls=[{"id": "1", "toolName": "echo", "input": {}}]),
+            AgentStep(type="assistant", content="done"),
+        ]
+    )
+    _messages, plan_events = _collect(
+        plan_model,
+        tools=_duration_registry(_timed_tool("echo")),
+        plan_only=True,
+    )
+    blocked = next(item for item in plan_events if item["type"] == "tool_result")
+    assert blocked["is_error"] is True
+    assert isinstance(blocked["duration_ms"], int)
+    assert blocked["duration_ms"] >= 0
+
+    unknown_model = ScriptedSteps(
+        [
+            AgentStep(type="tool_calls", calls=[{"id": "1", "toolName": "missing_tool", "input": {}}]),
+            AgentStep(type="assistant", content="done"),
+        ]
+    )
+    _messages, unknown_events = _collect(unknown_model, tools=_duration_registry(_timed_tool("echo")))
+    unknown = next(item for item in unknown_events if item["type"] == "tool_result")
+    assert unknown["is_error"] is True
+    assert isinstance(unknown["duration_ms"], int)
+    assert unknown["duration_ms"] >= 0
+
+    error_model = ScriptedSteps(
+        [
+            AgentStep(type="tool_calls", calls=[{"id": "1", "toolName": "broken", "input": {}}]),
+            AgentStep(type="assistant", content="done"),
+        ]
+    )
+    _messages, error_events = _collect(
+        error_model,
+        tools=_duration_registry(_timed_tool("broken", error=True)),
+    )
+    failed = next(item for item in error_events if item["type"] == "tool_result")
+    assert failed["is_error"] is True
+    assert isinstance(failed["duration_ms"], int)
+    assert failed["duration_ms"] >= 15
+
+
+def test_parallel_tool_results_include_real_duration_ms() -> None:
+    model = ScriptedSteps(
+        [
+            AgentStep(
+                type="tool_calls",
+                calls=[
+                    {"id": "1", "toolName": "list_files", "input": {}},
+                    {"id": "2", "toolName": "read_file", "input": {"path": "a.py"}},
+                ],
+            ),
+            AgentStep(type="assistant", content="done"),
+        ]
+    )
+    tools = _duration_registry(_timed_tool("list_files", delay=0.05), _timed_tool("read_file", delay=0.05))
+    _messages, events = _collect(model, tools=tools)
+    results = [item for item in events if item["type"] == "tool_result"]
+    assert [item["name"] for item in results] == ["list_files", "read_file"]
+    for item in results:
+        assert isinstance(item["duration_ms"], int)
+        assert item["duration_ms"] >= 20
+
+
+def test_cli_and_tui_ignore_usage_event(capsys) -> None:
+    from microcode.app.main import _print_event
+    from microcode.tui.app import ScreenState, _tool_callbacks
+
+    usage = {
+        "type": "usage",
+        "model": "mock",
+        "input_tokens": 3,
+        "output_tokens": 1,
+        "total_input_tokens": 3,
+        "total_output_tokens": 1,
+        "calls": 1,
+        "estimated": True,
+    }
+    _print_event(usage)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""
+
+    state = ScreenState()
+    callbacks = _tool_callbacks(state, lambda: None)
+    callbacks["on_event"](usage)
+    assert state.transcript == []

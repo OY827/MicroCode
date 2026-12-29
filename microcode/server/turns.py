@@ -675,6 +675,20 @@ def _emit_agent_event(turn: Turn, event: dict) -> None:
             turn.cancel_requested = True
             turn.latest_step = STOPPED
         return
+    if kind == "usage":
+        turn.emit(
+            "usage",
+            {
+                "model": str(event.get("model") or ""),
+                "input_tokens": int(event.get("input_tokens") or 0),
+                "output_tokens": int(event.get("output_tokens") or 0),
+                "total_input_tokens": int(event.get("total_input_tokens") or 0),
+                "total_output_tokens": int(event.get("total_output_tokens") or 0),
+                "calls": int(event.get("calls") or 0),
+                "estimated": bool(event.get("estimated")),
+            },
+        )
+        return
     if kind == "hook" and event.get("text"):
         turn.emit("hook", {"text": clip_text(str(event.get("text") or ""))})
 

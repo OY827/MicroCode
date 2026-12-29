@@ -97,6 +97,61 @@ def estimate_tokens(messages: list[ChatMessage], step: AgentStep) -> TokenUsage:
     )
 
 
+@dataclass(slots=True)
+class StepTokenCount:
+    input_tokens: int
+    output_tokens: int
+    estimated: bool
+
+
+def count_step_usage(
+    usage: TokenUsage | None,
+    messages: list[ChatMessage],
+    step: AgentStep,
+) -> StepTokenCount:
+    """Per-call tokens: real API usage when present, else chars/4 estimate."""
+
+    if usage is not None and (usage.input_tokens or usage.output_tokens):
+        return StepTokenCount(int(usage.input_tokens), int(usage.output_tokens), False)
+    guessed = estimate_tokens(messages, step)
+    return StepTokenCount(guessed.input_tokens, guessed.output_tokens, True)
+
+
+def usage_event_payload(
+    *,
+    model: str,
+    usage: TokenUsage | None,
+    messages: list[ChatMessage],
+    step: AgentStep,
+    ledger: "UsageLedger | None",
+    turn_totals: dict[str, int],
+) -> dict:
+    """Build one `usage` AgentEvent, updating turn totals when no ledger exists."""
+
+    count = count_step_usage(usage, messages, step)
+    if ledger is not None:
+        total_input = ledger.input_tokens
+        total_output = ledger.output_tokens
+        calls = ledger.calls
+    else:
+        turn_totals["input_tokens"] = turn_totals.get("input_tokens", 0) + count.input_tokens
+        turn_totals["output_tokens"] = turn_totals.get("output_tokens", 0) + count.output_tokens
+        turn_totals["calls"] = turn_totals.get("calls", 0) + 1
+        total_input = turn_totals["input_tokens"]
+        total_output = turn_totals["output_tokens"]
+        calls = turn_totals["calls"]
+    return {
+        "type": "usage",
+        "model": model,
+        "input_tokens": count.input_tokens,
+        "output_tokens": count.output_tokens,
+        "total_input_tokens": total_input,
+        "total_output_tokens": total_output,
+        "calls": calls,
+        "estimated": count.estimated,
+    }
+
+
 def price_for(model_name: str) -> tuple[float, float, str]:
     """Return (input_per_1m, output_per_1m, label)."""
 
@@ -205,15 +260,10 @@ class UsageLedger:
         messages: list[ChatMessage],
         step: AgentStep,
     ) -> None:
-        if usage is not None and (usage.input_tokens or usage.output_tokens):
-            inp, out = usage.input_tokens, usage.output_tokens
-            estimated = False
-            if usage.input_tokens:
-                self.anchor.record(usage.input_tokens, len(messages))
-        else:
-            guessed = estimate_tokens(messages, step)
-            inp, out = guessed.input_tokens, guessed.output_tokens
-            estimated = True
+        count = count_step_usage(usage, messages, step)
+        inp, out, estimated = count.input_tokens, count.output_tokens, count.estimated
+        if usage is not None and usage.input_tokens:
+            self.anchor.record(usage.input_tokens, len(messages))
         self.calls += 1
         self.input_tokens += inp
         self.output_tokens += out

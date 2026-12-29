@@ -50,6 +50,7 @@ class AgentEvent(TypedDict, total=False):
         "final",
         "error",
         "stop",
+        "usage",
     ]
     text: str
     name: str
@@ -58,6 +59,14 @@ class AgentEvent(TypedDict, total=False):
     is_error: bool
     reason: str
     detail: str
+    model: str
+    input_tokens: int
+    output_tokens: int
+    total_input_tokens: int
+    total_output_tokens: int
+    calls: int
+    estimated: bool
+    duration_ms: int
 
 
 @dataclass(slots=True)

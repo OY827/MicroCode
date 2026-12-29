@@ -24,6 +24,7 @@ from microcode.agent.compact import (
     is_context_overflow_error,
 )
 from microcode.model.factory import model_label
+from microcode.model.usage import usage_event_payload
 from microcode.model.messages import (
     assistant_transcript,
     calls_carrying_thinking,
@@ -421,6 +422,7 @@ def compile_turn_graph(
 
     max_chars = compact_limit() if compact_max_chars is None else compact_max_chars
     box = {"streamed": False, "thinking_streamed": False, "stopped": False}
+    turn_totals = {"input_tokens": 0, "output_tokens": 0, "calls": 0}
     from microcode.context.manager import resolve_compact_runtime
 
     turn_replacement, turn_recovery, turn_breaker = resolve_compact_runtime(
@@ -609,6 +611,16 @@ def compile_turn_graph(
                         messages=compacted,
                         step=next_step,
                     )
+                emit(
+                    usage_event_payload(
+                        model=model_label(model),
+                        usage=getattr(next_step, "usage", None),
+                        messages=compacted,
+                        step=next_step,
+                        ledger=usage,
+                        turn_totals=turn_totals,
+                    )
+                )
             except (KeyboardInterrupt, TurnCancelled):
                 start = len(compacted)
                 updated = _interrupt_turn(
@@ -733,12 +745,13 @@ def compile_turn_graph(
             on_tool_start(call["toolName"], call["input"])
         if plan_only and not _is_read_call(call):
             result = _blocked_plan_result(call)
+            duration_ms = elapsed_ms(started)
             _record_tool(
                 call,
                 result,
                 tape=tape,
                 on_tool_result=on_tool_result,
-                duration_ms=elapsed_ms(started),
+                duration_ms=duration_ms,
             )
             emit(
                 {
@@ -746,6 +759,7 @@ def compile_turn_graph(
                     "name": call["toolName"],
                     "output": result.output,
                     "is_error": True,
+                    "duration_ms": duration_ms,
                 }
             )
             return _after_serial_call(state, call, result, rest)
@@ -761,12 +775,13 @@ def compile_turn_graph(
                 )
             else:
                 result = ToolResult(ok=False, output=f"Unknown tool: {call['toolName']}")
+            duration_ms = elapsed_ms(started)
             _record_tool(
                 call,
                 result,
                 tape=tape,
                 on_tool_result=on_tool_result,
-                duration_ms=elapsed_ms(started),
+                duration_ms=duration_ms,
             )
             emit(
                 {
@@ -774,6 +789,7 @@ def compile_turn_graph(
                     "name": call["toolName"],
                     "output": result.output,
                     "is_error": True,
+                    "duration_ms": duration_ms,
                 }
             )
             return _after_serial_call(state, call, result, rest)
@@ -801,12 +817,13 @@ def compile_turn_graph(
         except Exception as error:
             fire("error", cwd=cwd, error=str(error), tool_name=call["toolName"])
             result = ToolResult(ok=False, output=f"{call['toolName']} error: {error}")
+            duration_ms = elapsed_ms(started)
             _record_tool(
                 call,
                 result,
                 tape=tape,
                 on_tool_result=on_tool_result,
-                duration_ms=elapsed_ms(started),
+                duration_ms=duration_ms,
             )
             emit(
                 {
@@ -814,15 +831,17 @@ def compile_turn_graph(
                     "name": call["toolName"],
                     "output": result.output,
                     "is_error": True,
+                    "duration_ms": duration_ms,
                 }
             )
             return _after_serial_call(state, call, result, rest)
+        duration_ms = elapsed_ms(started)
         _record_tool(
             call,
             result,
             tape=tape,
             on_tool_result=on_tool_result,
-            duration_ms=elapsed_ms(started),
+            duration_ms=duration_ms,
         )
         emit(
             {
@@ -830,6 +849,7 @@ def compile_turn_graph(
                 "name": call["toolName"],
                 "output": result.output,
                 "is_error": not result.ok,
+                "duration_ms": duration_ms,
             }
         )
         return _after_serial_call(state, call, result, rest)
@@ -968,12 +988,14 @@ def compile_turn_graph(
         for item in packed:
             call = item["call"]
             result = ToolResult(ok=bool(item["ok"]), output=str(item["output"]))
+            raw_duration = item.get("duration_ms")
+            duration_ms = max(0, int(raw_duration)) if isinstance(raw_duration, int) else 0
             _record_tool(
                 call,
                 result,
                 tape=tape,
                 on_tool_result=on_tool_result,
-                duration_ms=item.get("duration_ms") if isinstance(item.get("duration_ms"), int) else None,
+                duration_ms=duration_ms,
             )
             emit(
                 {
@@ -981,6 +1003,7 @@ def compile_turn_graph(
                     "name": call["toolName"],
                     "output": result.output,
                     "is_error": not result.ok,
+                    "duration_ms": duration_ms,
                 }
             )
             delta.extend(_tool_messages(call, result))

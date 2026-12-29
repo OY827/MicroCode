@@ -84,7 +84,7 @@
 
 父任务按规格的 4 个可演示单元排列，依赖顺序为：事件流可观测性 → 提示与环境/日期 → 调度顺序与并发声明 → 异常调用检测与文档回归。
 
-### [ ] 1.0 事件流补齐 `usage` 事件与工具耗时
+### [x] 1.0 事件流补齐 `usage` 事件与工具耗时
 
 #### 1.0 Proof Artifact(s)
 
@@ -96,10 +96,10 @@
 
 #### 1.0 Tasks
 
-- [ ] 1.1 扩展 `microcode/types.py` 的 `AgentEvent` 契约：`type` 字面量新增 `usage`，新增 `model`、`input_tokens`、`output_tokens`、`total_input_tokens`、`total_output_tokens`、`calls`、`estimated` 字段，以及 `tool_result` 使用的可选 `duration_ms: int`；保持现有事件类型与字段不变。在 `microcode/model/usage.py` 增加不改变 `to_dict / from_dict` 的记账快照/单次计数辅助，使 `estimated` 判定与 `UsageLedger.record` 一致。测试：`tests/test_agent_events.py` 校验事件字段类型与记账快照一致性。
-- [ ] 1.2 在 `microcode/agent/graph.py` 的 `model_node` 中，模型成功返回并完成 `usage.record`（或等价记账）后发出且只发出一次 `usage` 事件；上下文溢出重试只在最终成功调用后发出一次。传入 `UsageLedger` 时累计字段取记账后的会话累计；未传入时使用回合本地累计器从 0 开始计数。单次 token 优先取 `AgentStep.usage`，缺失时用 `estimate_tokens` 估算并置 `estimated=True`。测试：`tests/test_agent_events.py` 覆盖有/无 API usage、有/无 `UsageLedger`、两次调用累计递增、上下文溢出重试只发一次。
-- [ ] 1.3 为 `microcode/agent/graph.py` 所有 `tool_result` 事件携带 `max(0, int(...))` 的 `duration_ms`（基于 `time.perf_counter()`）：覆盖串行 `tool_node` 正常结果、`plan_only` 拦截结果、未知工具结果、工具异常结果，以及并行 `run_tool` → `join_tools` 路径；保持 `on_tool_start(name, input)` 与 `on_tool_result(name, output, is_error)` 签名不变。测试：`tests/test_agent_events.py` 参数化覆盖五条路径，断言 `duration_ms` 为非负整数且并行场景耗时来自实际执行。
-- [ ] 1.4 校验并补齐事件消费端兼容性：确认 CLI `_print_event` 与 TUI `on_event` 安全忽略 `usage` 事件和 `duration_ms` 附加字段；在 `microcode/server/turns.py` 的 `_emit_agent_event` 中把 `usage` 透传为同名 SSE 事件（不改动其它分支和既有事件字段）。测试：`tests/test_agent_events.py`、`tests/test_web_turns.py`、`tests/test_async_graph.py` 覆盖不传 `on_event`、旧事件断言回归、新事件忽略与 SSE 透传。
+- [x] 1.1 扩展 `microcode/types.py` 的 `AgentEvent` 契约：`type` 字面量新增 `usage`，新增 `model`、`input_tokens`、`output_tokens`、`total_input_tokens`、`total_output_tokens`、`calls`、`estimated` 字段，以及 `tool_result` 使用的可选 `duration_ms: int`；保持现有事件类型与字段不变。在 `microcode/model/usage.py` 增加不改变 `to_dict / from_dict` 的记账快照/单次计数辅助，使 `estimated` 判定与 `UsageLedger.record` 一致。测试：`tests/test_agent_events.py` 校验事件字段类型与记账快照一致性。
+- [x] 1.2 在 `microcode/agent/graph.py` 的 `model_node` 中，模型成功返回并完成 `usage.record`（或等价记账）后发出且只发出一次 `usage` 事件；上下文溢出重试只在最终成功调用后发出一次。传入 `UsageLedger` 时累计字段取记账后的会话累计；未传入时使用回合本地累计器从 0 开始计数。单次 token 优先取 `AgentStep.usage`，缺失时用 `estimate_tokens` 估算并置 `estimated=True`。测试：`tests/test_agent_events.py` 覆盖有/无 API usage、有/无 `UsageLedger`、两次调用累计递增、上下文溢出重试只发一次。
+- [x] 1.3 为 `microcode/agent/graph.py` 所有 `tool_result` 事件携带 `max(0, int(...))` 的 `duration_ms`（基于 `time.perf_counter()`）：覆盖串行 `tool_node` 正常结果、`plan_only` 拦截结果、未知工具结果、工具异常结果，以及并行 `run_tool` → `join_tools` 路径；保持 `on_tool_start(name, input)` 与 `on_tool_result(name, output, is_error)` 签名不变。测试：`tests/test_agent_events.py` 参数化覆盖五条路径，断言 `duration_ms` 为非负整数且并行场景耗时来自实际执行。
+- [x] 1.4 校验并补齐事件消费端兼容性：确认 CLI `_print_event` 与 TUI `on_event` 安全忽略 `usage` 事件和 `duration_ms` 附加字段；在 `microcode/server/turns.py` 的 `_emit_agent_event` 中把 `usage` 透传为同名 SSE 事件（不改动其它分支和既有事件字段）。测试：`tests/test_agent_events.py`、`tests/test_web_turns.py`、`tests/test_async_graph.py` 覆盖不传 `on_event`、旧事件断言回归、新事件忽略与 SSE 透传。
 
 ### [ ] 2.0 系统提示环境模块、`plan-mode` 模块与消息层日期
 
